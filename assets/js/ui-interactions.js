@@ -126,14 +126,15 @@ function renderSearchResults(rawQuery = '') {
             .map(w => w[0])
             .join('')
             .toUpperCase();
+        const photoSrc = safePhotoSrc(node.photo);
 
         return `
-            <button type="button" role="option" aria-selected="${isSelected}" data-search-index="${index}" data-node-id="${node.id}"
+            <button type="button" role="option" aria-selected="${isSelected}" data-search-index="${index}" data-node-id="${escapeHtml(node.id)}"
                 class="w-full text-left px-3 py-2.5 rounded-xl flex items-center gap-3 transition cursor-pointer ${isSelected ? 'bg-indigo-50/95 ring-1 ring-indigo-200' : 'hover:bg-slate-50'}">
                 <div class="w-10 h-10 rounded-xl border overflow-hidden flex items-center justify-center shrink-0 ${genderInfo.avatarBg}">
-                    ${node.photo
-                        ? `<img src="${node.photo}" alt="${escapeHtml(node.name)}" class="w-full h-full object-cover">`
-                        : `<span class="font-display font-bold text-xs">${initials || '?'}</span>`
+                    ${photoSrc
+                        ? `<img src="${escapeHtml(photoSrc)}" alt="${escapeHtml(node.name)}" class="w-full h-full object-cover">`
+                        : `<span class="font-display font-bold text-xs">${escapeHtml(initials) || '?'}</span>`
                     }
                 </div>
                 <div class="flex-1 min-w-0">
@@ -465,12 +466,19 @@ document.getElementById('btn-reset-empty').addEventListener('click', () => {
 window.addEventListener('load', async () => {
     if (window.lucide) lucide.createIcons();
 
-    const savedState = await loadStateFromStorage();
+    // The node limit is skipped so an existing large tree is never replaced by the sample.
+    let savedState = null;
+    try {
+        const rawSaved = await loadStateFromStorage();
+        if (rawSaved) savedState = sanitizeTreeData(rawSaved, { enforceNodeLimit: false });
+    } catch (err) {
+        console.warn('Saved tree could not be restored:', err);
+    }
     if (savedState && savedState.nodes.length > 0) {
         appState.nodes = savedState.nodes;
-        appState.edges = savedState.edges || [];
+        appState.edges = savedState.edges;
         renderAll();
-        if (savedState.viewport && Number.isFinite(savedState.viewport.scale)) {
+        if (savedState.viewport) {
             appState.viewport = savedState.viewport;
             applyViewportTransform();
         } else {

@@ -85,15 +85,22 @@ function generateId(prefix = 'id') {
     return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+// Escapes HTML special characters for safe use in text and attribute values.
 function escapeHtml(str) {
-    if (!str) return '';
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
+    if (str === null || str === undefined) return '';
+    return String(str).replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[c]);
 }
+
+// Returns the photo only if it is a base64 raster image data-URL, otherwise null.
+const SAFE_PHOTO_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
+function safePhotoSrc(photo) {
+    return typeof photo === 'string' && SAFE_PHOTO_RE.test(photo) ? photo : null;
+}
+
+// Converts a value to a finite number, falling back to 0.
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
 function showToast(message, type = 'success') {
     const toast = document.createElement('div');
@@ -492,17 +499,18 @@ function renderEdges() {
         const pairKey = [a.id, b.id].sort().join('__');
         spousePairs.set(pairKey, [a, b]);
 
+        const ax = num(a.x), ay = num(a.y);
+        const bx = num(b.x), by = num(b.y);
         const hA = getNodeActualHeight(a.id);
         const hB = getNodeActualHeight(b.id);
-        const leftNode = a.x <= b.x ? a : b;
-        const rightNode = a.x <= b.x ? b : a;
-        const hLeft = a.x <= b.x ? hA : hB;
-        const hRight = a.x <= b.x ? hB : hA;
+        const aIsLeft = ax <= bx;
+        const hLeft = aIsLeft ? hA : hB;
+        const hRight = aIsLeft ? hB : hA;
 
-        const x1 = leftNode.x + NODE_WIDTH;
-        const y1 = leftNode.y + hLeft / 2;
-        const x2 = rightNode.x;
-        const y2 = rightNode.y + hRight / 2;
+        const x1 = (aIsLeft ? ax : bx) + NODE_WIDTH;
+        const y1 = (aIsLeft ? ay : by) + hLeft / 2;
+        const x2 = aIsLeft ? bx : ax;
+        const y2 = (aIsLeft ? by : ay) + hRight / 2;
 
         // Jika pasangan berjauhan horizontal, hubungkan sisi dalam; jika vertikal, hubungkan tengah
         const dx = Math.abs(x2 - x1);
@@ -537,8 +545,8 @@ function renderEdges() {
         const child = nodeMap.get(childId);
         if (!child) return;
 
-        const targetX = child.x + NODE_WIDTH / 2;
-        const targetY = child.y;
+        const targetX = num(child.x) + NODE_WIDTH / 2;
+        const targetY = num(child.y);
 
         // Cek apakah 2 orang tua adalah pasangan
         let usedCombinedCouple = false;
@@ -552,8 +560,8 @@ function renderEdges() {
                         const h1 = getNodeActualHeight(p1.id);
                         const h2 = getNodeActualHeight(p2.id);
 
-                        const startX = ((p1.x + NODE_WIDTH / 2) + (p2.x + NODE_WIDTH / 2)) / 2;
-                        const startY = Math.max(p1.y + h1 / 2, p2.y + h2 / 2);
+                        const startX = ((num(p1.x) + NODE_WIDTH / 2) + (num(p2.x) + NODE_WIDTH / 2)) / 2;
+                        const startY = Math.max(num(p1.y) + h1 / 2, num(p2.y) + h2 / 2);
                         const midY = startY + (targetY - startY) * 0.52;
 
                         const d = `M ${startX} ${startY} C ${startX} ${midY}, ${targetX} ${midY}, ${targetX} ${targetY}`;
@@ -576,8 +584,8 @@ function renderEdges() {
                 const parent = nodeMap.get(pid);
                 if (!parent) return;
                 const hP = getNodeActualHeight(parent.id);
-                const startX = parent.x + NODE_WIDTH / 2;
-                const startY = parent.y + hP;
+                const startX = num(parent.x) + NODE_WIDTH / 2;
+                const startY = num(parent.y) + hP;
                 const midY = startY + (targetY - startY) * 0.5;
                 const d = `M ${startX} ${startY} C ${startX} ${midY}, ${targetX} ${midY}, ${targetX} ${targetY}`;
                 svgParts.push(`
@@ -613,6 +621,7 @@ function createNodeElement(node) {
 
     const roInputAttr = isReadOnly ? 'readonly tabindex="-1"' : '';
     const roInputClass = isReadOnly ? 'pointer-events-none' : '';
+    const photoSrc = safePhotoSrc(node.photo);
 
     el.innerHTML = `
         <!-- Top Accent Bar -->
@@ -634,9 +643,9 @@ function createNodeElement(node) {
         <div class="flex items-start gap-3">
             <!-- Avatar dengan Upload & Kompresi Lokal -->
             <button type="button" data-action="upload-avatar" ${isReadOnly ? 'disabled' : ''} class="group relative w-12 h-12 rounded-2xl border overflow-hidden flex items-center justify-center shrink-0 transition ${isReadOnly ? 'cursor-default' : 'cursor-pointer'} ${genderInfo.avatarBg}" ${isReadOnly ? '' : `title="${escapeHtml(t('node.uploadAvatarTitle'))}"`}>
-                ${node.photo
-                    ? `<img src="${node.photo}" alt="${escapeHtml(node.name)}" class="w-full h-full object-cover">`
-                    : `<span class="font-display font-bold text-sm">${initials || '?'}</span>`
+                ${photoSrc
+                    ? `<img src="${escapeHtml(photoSrc)}" alt="${escapeHtml(node.name)}" class="w-full h-full object-cover">`
+                    : `<span class="font-display font-bold text-sm">${escapeHtml(initials) || '?'}</span>`
                 }
                 ${isReadOnly ? '' : `
                 <div class="no-export absolute inset-0 bg-slate-900/50 text-white opacity-0 group-hover:opacity-100 flex items-center justify-center transition">

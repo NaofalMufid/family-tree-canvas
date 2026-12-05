@@ -264,12 +264,55 @@ inputDecryptPassword.addEventListener('keydown', (e) => {
     }
 });
 
+// ============================================================================
+// VALIDASI & NORMALISASI DATA SILSILAH
+// ============================================================================
+const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
+const MAX_NODES = 5000;
+const MAX_TEXT = 500;
+const GENDERS = new Set(['male', 'female', 'neutral', '']);
+
+// Normalizes tree data: allowed fields only, coerced types, unique node IDs,
+// valid edges between existing nodes, and a clamped viewport.
+function sanitizeTreeData(parsed, { enforceNodeLimit = true } = {}) {
+    if (!parsed || !Array.isArray(parsed.nodes)) throw new Error(t('alerts.jsonInvalidFormat'));
+    if (enforceNodeLimit && parsed.nodes.length > MAX_NODES) throw new Error(t('alerts.jsonInvalidFormat'));
+
+    const ids = new Set();
+    const str = (v, max = MAX_TEXT) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, max);
+
+    const nodes = parsed.nodes.filter(n => n && typeof n === 'object').map(n => {
+        let id = str(n.id, 128) || generateId('node');
+        if (ids.has(id)) id = generateId('node');
+        ids.add(id);
+        return {
+            id,
+            name: str(n.name), years: str(n.years), role: str(n.role),
+            gender: GENDERS.has(n.gender) ? n.gender : 'neutral',
+            photo: safePhotoSrc(n.photo),
+            x: num(n.x), y: num(n.y)
+        };
+    });
+
+    const edges = (Array.isArray(parsed.edges) ? parsed.edges : [])
+        .filter(e => e && typeof e === 'object')
+        .map(e => ({ ...e, source: str(e.source, 128), target: str(e.target, 128) }))
+        .filter(e => (e.type === 'spouse' || e.type === 'parent-child')
+            && ids.has(e.source) && ids.has(e.target) && e.source !== e.target)
+        .map(e => ({ id: str(e.id, 128) || generateId('edge'), type: e.type, source: e.source, target: e.target }));
+
+    const vp = parsed.viewport;
+    const viewport = vp && [vp.x, vp.y, vp.scale].every(Number.isFinite)
+        ? { x: vp.x, y: vp.y, scale: Math.min(MAX_SCALE, Math.max(MIN_SCALE, vp.scale)) }
+        : null;
+
+    return { nodes, edges, viewport };
+}
+
 function applyImportedTreeData(parsed) {
-    if (!parsed || !Array.isArray(parsed.nodes)) {
-        throw new Error(t('alerts.jsonInvalidFormat'));
-    }
-    appState.nodes = parsed.nodes;
-    appState.edges = Array.isArray(parsed.edges) ? parsed.edges : [];
+    const clean = sanitizeTreeData(parsed);
+    appState.nodes = clean.nodes;
+    appState.edges = clean.edges;
     renderAll();
     requestAnimationFrame(() => fitTreeToScreen(true));
     scheduleAutoSave();
@@ -488,8 +531,14 @@ function parseCsvToTreeData(rawText) {
 
 function importCsvText(rawText) {
     const parsed = parseCsvToTreeData(rawText);
-    appState.nodes = parsed.nodes;
-    appState.edges = parsed.edges;
+    let clean;
+    try {
+        clean = sanitizeTreeData(parsed);
+    } catch (err) {
+        throw new Error(t('alerts.csvInvalidFile'));
+    }
+    appState.nodes = clean.nodes;
+    appState.edges = clean.edges;
     appState.isReadOnly = false;
     if (typeof applyReadOnlyState === 'function') applyReadOnlyState();
     unlinkDriveFile(false);
@@ -536,6 +585,10 @@ fileImportInput.addEventListener('change', (e) => {
     if (!file) return;
 
     const isCsv = file.name.toLowerCase().endsWith('.csv') || file.type === 'text/csv';
+    if (file.size > MAX_IMPORT_BYTES) {
+        showToast(t(isCsv ? 'alerts.csvInvalidFile' : 'alerts.jsonInvalidFile'), 'error');
+        return;
+    }
     const reader = new FileReader();
     reader.onload = (ev) => {
         if (isCsv) {
