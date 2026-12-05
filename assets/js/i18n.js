@@ -76,6 +76,10 @@ const translations = {
             policyLink: 'Kebijakan Privasi →',
             badgePrefix: '🔒 Zero-Database • Data Hanya di Browser & Google Drive Anda'
         },
+        github: {
+            tooltip: 'Lihat kode sumber & berkontribusi di GitHub',
+            linkLabel: 'Kode Sumber di GitHub'
+        },
         pwa: {
             offlineBadge: '⚡ Mode Offline • Data aman tersimpan lokal'
         },
@@ -317,6 +321,10 @@ const translations = {
             controlsHint: 'Pan: Drag empty area • Zoom: Scroll',
             policyLink: 'Privacy Policy →',
             badgePrefix: '🔒 Zero-Database • Data Only in Your Browser & Google Drive'
+        },
+        github: {
+            tooltip: 'View source code & contribute on GitHub',
+            linkLabel: 'Source Code on GitHub'
         },
         pwa: {
             offlineBadge: '⚡ Offline Mode • Data safely stored locally'
