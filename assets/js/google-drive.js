@@ -204,9 +204,6 @@ const sharePermissionsList = document.getElementById('share-permissions-list');
 const shareModalError = document.getElementById('share-modal-error');
 const linkOpenDriveNative = document.getElementById('link-open-drive-native');
 
-// "Anyone with the link" permission IDs of the file shown in the share dialog.
-let activeAnyonePermissions = { fileId: null, ids: [] };
-
 function closeShareModal() {
     if (shareModal) {
         shareModal.classList.add('hidden');
@@ -231,10 +228,6 @@ function renderSharePermissions(permissions) {
 
     // With several "anyone" permissions, the dropdown shows the most permissive one.
     const anyonePerms = permissions.filter(p => p.type === 'anyone');
-    activeAnyonePermissions = {
-        fileId: driveState.currentDriveFileId,
-        ids: anyonePerms.map(p => p.id)
-    };
     selectShareAnyone.value = anyonePerms.some(p => p.role === 'writer')
         ? 'writer'
         : (anyonePerms.length > 0 ? 'reader' : 'off');
@@ -357,18 +350,19 @@ if (shareModal) {
         }
     });
 
-    // Applies the "General access" choice. The new permission is created before the
-    // old one is removed, and the dropdown is always re-synced with Drive afterwards.
+    // Applies the "General access" choice against the live permission list: the new
+    // permission is created first, every other "anyone" permission is then removed,
+    // and success is reported only once Drive confirms the requested state.
     selectShareAnyone?.addEventListener('change', async () => {
         const fileId = driveState.currentDriveFileId;
         if (!fileId) return;
         const targetMode = selectShareAnyone.value;
         const base = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`;
-        try {
-            const oldIds = activeAnyonePermissions.fileId === fileId
-                ? activeAnyonePermissions.ids
-                : (await fetchDrivePermissions(fileId)).filter(p => p.type === 'anyone').map(p => p.id);
+        let failure = null;
 
+        try {
+            const currentAnyone = (await fetchDrivePermissions(fileId)).filter(p => p.type === 'anyone');
+            let keepId = null;
             if (targetMode === 'reader' || targetMode === 'writer') {
                 const res = await driveFetch(base, {
                     method: 'POST',
@@ -379,19 +373,30 @@ if (shareModal) {
                     const err = await res.json().catch(() => ({}));
                     throw new Error(err?.error?.message || `HTTP ${res.status}`);
                 }
-                const created = await res.json();
-                for (const id of oldIds) {
-                    if (id !== created.id) await deletePermissionOrThrow(base, id);
-                }
-            } else {
-                for (const id of oldIds) await deletePermissionOrThrow(base, id);
+                keepId = (await res.json()).id;
             }
-            showToast(t('modal.shareAnyoneUpdatedToast'), 'success');
+            const results = await Promise.allSettled(
+                currentAnyone
+                    .filter(p => p.id !== keepId)
+                    .map(p => deletePermissionOrThrow(base, p.id))
+            );
+            const rejected = results.find(r => r.status === 'rejected');
+            if (rejected) throw rejected.reason;
         } catch (error) {
-            showToast(t('drive.errPrefix', { message: error.message }), 'error');
-        } finally {
-            const latest = await fetchDrivePermissions(fileId).catch(() => null);
-            if (latest) renderSharePermissions(latest);
+            failure = error;
+        }
+
+        const latest = await fetchDrivePermissions(fileId).catch((error) => {
+            failure = failure || error;
+            return null;
+        });
+        if (latest) renderSharePermissions(latest);
+
+        if (!failure && selectShareAnyone.value === targetMode) {
+            showToast(t('modal.shareAnyoneUpdatedToast'), 'success');
+        } else {
+            const message = failure?.message || selectShareAnyone.selectedOptions[0]?.textContent || '';
+            showToast(t('drive.errPrefix', { message }), 'error');
         }
     });
 }
