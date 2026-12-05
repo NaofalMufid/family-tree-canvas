@@ -344,38 +344,47 @@ if (shareModal) {
         }
     });
 
+    // Applies the "General access" choice. The new permission is created before the
+    // old one is removed, and the dropdown is always re-synced with Drive afterwards.
     selectShareAnyone?.addEventListener('change', async () => {
-        if (!driveState.currentDriveFileId) return;
+        const fileId = driveState.currentDriveFileId;
+        if (!fileId) return;
         const targetMode = selectShareAnyone.value;
+        const base = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`;
+        const oldId = activeAnyonePermissionId;
         try {
-            if (activeAnyonePermissionId) {
-                await driveFetch(
-                    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveState.currentDriveFileId)}/permissions/${encodeURIComponent(activeAnyonePermissionId)}`,
-                    { method: 'DELETE' }
-                );
-                activeAnyonePermissionId = null;
-            }
             if (targetMode === 'reader' || targetMode === 'writer') {
-                const res = await driveFetch(
-                    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveState.currentDriveFileId)}/permissions`,
-                    {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ type: 'anyone', role: targetMode })
-                    }
-                );
+                const res = await driveFetch(base, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ type: 'anyone', role: targetMode })
+                });
                 if (!res.ok) {
                     const err = await res.json().catch(() => ({}));
                     throw new Error(err?.error?.message || `HTTP ${res.status}`);
                 }
+                const created = await res.json();
+                if (oldId && oldId !== created.id) await deletePermissionOrThrow(base, oldId);
+            } else if (oldId) {
+                await deletePermissionOrThrow(base, oldId);
             }
             showToast(t('modal.shareAnyoneUpdatedToast'), 'success');
-            const updated = await fetchDrivePermissions(driveState.currentDriveFileId);
-            renderSharePermissions(updated);
         } catch (error) {
             showToast(t('drive.errPrefix', { message: error.message }), 'error');
+        } finally {
+            const latest = await fetchDrivePermissions(fileId).catch(() => null);
+            if (latest) renderSharePermissions(latest);
         }
     });
+}
+
+// Deletes a Drive permission; a permission that no longer exists counts as deleted.
+async function deletePermissionOrThrow(base, permId) {
+    const res = await driveFetch(`${base}/${encodeURIComponent(permId)}`, { method: 'DELETE' });
+    if (!res.ok && res.status !== 404) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error?.message || `HTTP ${res.status}`);
+    }
 }
 
 async function copyDriveShareLink() {

@@ -19,7 +19,12 @@ function base64ToBuffer(base64) {
     return bytes.buffer;
 }
 
-async function deriveAesKeyFromPassword(password, saltBuffer) {
+const PBKDF2_ITERATIONS_V2 = 600000;
+const PBKDF2_ITERATIONS_V1 = 150000;
+const PBKDF2_ITERATIONS_MIN = 100000;
+const PBKDF2_ITERATIONS_MAX = 5000000;
+
+async function deriveAesKeyFromPassword(password, saltBuffer, iterations = PBKDF2_ITERATIONS_V2) {
     const enc = new TextEncoder();
     const keyMaterial = await window.crypto.subtle.importKey(
         'raw',
@@ -32,7 +37,7 @@ async function deriveAesKeyFromPassword(password, saltBuffer) {
         {
             name: 'PBKDF2',
             salt: saltBuffer,
-            iterations: 150000,
+            iterations,
             hash: 'SHA-256'
         },
         keyMaterial,
@@ -57,8 +62,9 @@ async function encryptJsonPayload(plainObject, password) {
 
     return {
         encrypted: true,
-        version: 1,
+        version: 2,
         algorithm: 'PBKDF2-SHA256-AES-GCM-256',
+        kdf: { iterations: PBKDF2_ITERATIONS_V2 },
         salt: bufferToBase64(salt.buffer),
         iv: bufferToBase64(iv.buffer),
         ciphertext: bufferToBase64(ciphertextBuffer)
@@ -73,7 +79,12 @@ async function decryptJsonEnvelope(envelope, password) {
     const ivBuffer = base64ToBuffer(envelope.iv);
     const ciphertextBuffer = base64ToBuffer(envelope.ciphertext);
 
-    const aesKey = await deriveAesKeyFromPassword(password, saltBuffer);
+    // Files without kdf parameters were created with the original iteration count.
+    const iterations = Number(envelope?.kdf?.iterations) || PBKDF2_ITERATIONS_V1;
+    if (iterations < PBKDF2_ITERATIONS_MIN || iterations > PBKDF2_ITERATIONS_MAX) {
+        throw new Error(t('alerts.encryptedInvalidStructure'));
+    }
+    const aesKey = await deriveAesKeyFromPassword(password, saltBuffer, iterations);
     const decryptedBuffer = await window.crypto.subtle.decrypt(
         { name: 'AES-GCM', iv: new Uint8Array(ivBuffer) },
         aesKey,
