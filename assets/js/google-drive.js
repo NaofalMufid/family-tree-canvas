@@ -204,7 +204,8 @@ const sharePermissionsList = document.getElementById('share-permissions-list');
 const shareModalError = document.getElementById('share-modal-error');
 const linkOpenDriveNative = document.getElementById('link-open-drive-native');
 
-let activeAnyonePermissionId = null;
+// "Anyone with the link" permission IDs of the file shown in the share dialog.
+let activeAnyonePermissions = { fileId: null, ids: [] };
 
 function closeShareModal() {
     if (shareModal) {
@@ -228,9 +229,15 @@ async function fetchDrivePermissions(fileId) {
 function renderSharePermissions(permissions) {
     if (!sharePermissionsList || !selectShareAnyone) return;
 
-    const anyonePerm = permissions.find(p => p.type === 'anyone');
-    activeAnyonePermissionId = anyonePerm ? anyonePerm.id : null;
-    selectShareAnyone.value = anyonePerm ? (anyonePerm.role === 'writer' ? 'writer' : 'reader') : 'off';
+    // With several "anyone" permissions, the dropdown shows the most permissive one.
+    const anyonePerms = permissions.filter(p => p.type === 'anyone');
+    activeAnyonePermissions = {
+        fileId: driveState.currentDriveFileId,
+        ids: anyonePerms.map(p => p.id)
+    };
+    selectShareAnyone.value = anyonePerms.some(p => p.role === 'writer')
+        ? 'writer'
+        : (anyonePerms.length > 0 ? 'reader' : 'off');
 
     const userPerms = permissions.filter(p => p.type === 'user' || p.type === 'group');
     sharePermissionsList.innerHTML = userPerms.map((perm) => {
@@ -357,8 +364,11 @@ if (shareModal) {
         if (!fileId) return;
         const targetMode = selectShareAnyone.value;
         const base = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`;
-        const oldId = activeAnyonePermissionId;
         try {
+            const oldIds = activeAnyonePermissions.fileId === fileId
+                ? activeAnyonePermissions.ids
+                : (await fetchDrivePermissions(fileId)).filter(p => p.type === 'anyone').map(p => p.id);
+
             if (targetMode === 'reader' || targetMode === 'writer') {
                 const res = await driveFetch(base, {
                     method: 'POST',
@@ -370,9 +380,11 @@ if (shareModal) {
                     throw new Error(err?.error?.message || `HTTP ${res.status}`);
                 }
                 const created = await res.json();
-                if (oldId && oldId !== created.id) await deletePermissionOrThrow(base, oldId);
-            } else if (oldId) {
-                await deletePermissionOrThrow(base, oldId);
+                for (const id of oldIds) {
+                    if (id !== created.id) await deletePermissionOrThrow(base, id);
+                }
+            } else {
+                for (const id of oldIds) await deletePermissionOrThrow(base, id);
             }
             showToast(t('modal.shareAnyoneUpdatedToast'), 'success');
         } catch (error) {
