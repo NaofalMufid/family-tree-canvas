@@ -956,6 +956,9 @@ function deleteNode(nodeId) {
 // ============================================================================
 // 9. KOMPRESI FOTO PROFIL SISI KLIEN (MAX 200x200px JPEG)
 // ============================================================================
+const MAX_AVATAR_BYTES = 15 * 1024 * 1024;
+const MAX_AVATAR_PIXELS = 12000 * 12000;
+
 avatarUploadInput.addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file || !activeUploadNodeId) return;
@@ -963,10 +966,20 @@ avatarUploadInput.addEventListener('change', (e) => {
     const targetNode = appState.nodes.find(n => n.id === activeUploadNodeId);
     if (!targetNode) return;
 
+    if (!file.type.startsWith('image/') || file.size > MAX_AVATAR_BYTES) {
+        showToast(t('alerts.avatarInvalid'), 'error');
+        return;
+    }
+
     const reader = new FileReader();
     reader.onload = (ev) => {
         const img = new Image();
+        img.onerror = () => showToast(t('alerts.avatarInvalid'), 'error');
         img.onload = () => {
+            if (img.width * img.height > MAX_AVATAR_PIXELS) {
+                showToast(t('alerts.avatarInvalid'), 'error');
+                return;
+            }
             const MAX_SIZE = 200;
             const canvas = document.createElement('canvas');
             canvas.width = MAX_SIZE;

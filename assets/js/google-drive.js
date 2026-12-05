@@ -50,7 +50,13 @@ function updateDriveUI() {
     if (typeof applyReadOnlyState === 'function') applyReadOnlyState();
 }
 
+// Unlinks the current Drive file. A user-initiated unlink (showNotification)
+// also discards the in-memory OAuth token.
 function unlinkDriveFile(showNotification = true) {
+    if (showNotification) {
+        driveState.accessToken = null;
+        driveState.accessTokenExpiresAt = 0;
+    }
     driveState.currentDriveFileId = null;
     driveState.currentDriveFileName = null;
     driveState.lastKnownModifiedTime = null;
@@ -594,11 +600,18 @@ async function openFromGoogleDrive() {
     }
 }
 
+const DRIVE_ID_RE = /^[A-Za-z0-9_-]{10,128}$/;
+
+// Returns the Drive file ID from a `#drive=` link, or null if it is malformed.
 function extractDriveIdFromHash() {
     const hash = window.location.hash || '';
     if (!hash.startsWith('#drive=')) return null;
-    const rawId = decodeURIComponent(hash.slice('#drive='.length)).trim();
-    return rawId || null;
+    try {
+        const id = decodeURIComponent(hash.slice('#drive='.length)).trim();
+        return DRIVE_ID_RE.test(id) ? id : null;
+    } catch {
+        return null;
+    }
 }
 
 function checkAndLoadDriveHash() {
