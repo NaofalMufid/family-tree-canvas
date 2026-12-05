@@ -50,7 +50,13 @@ function updateDriveUI() {
     if (typeof applyReadOnlyState === 'function') applyReadOnlyState();
 }
 
+// Unlinks the current Drive file. A user-initiated unlink (showNotification)
+// also discards the in-memory OAuth token.
 function unlinkDriveFile(showNotification = true) {
+    if (showNotification) {
+        driveState.accessToken = null;
+        driveState.accessTokenExpiresAt = 0;
+    }
     driveState.currentDriveFileId = null;
     driveState.currentDriveFileName = null;
     driveState.lastKnownModifiedTime = null;
@@ -198,8 +204,6 @@ const sharePermissionsList = document.getElementById('share-permissions-list');
 const shareModalError = document.getElementById('share-modal-error');
 const linkOpenDriveNative = document.getElementById('link-open-drive-native');
 
-let activeAnyonePermissionId = null;
-
 function closeShareModal() {
     if (shareModal) {
         shareModal.classList.add('hidden');
@@ -222,9 +226,11 @@ async function fetchDrivePermissions(fileId) {
 function renderSharePermissions(permissions) {
     if (!sharePermissionsList || !selectShareAnyone) return;
 
-    const anyonePerm = permissions.find(p => p.type === 'anyone');
-    activeAnyonePermissionId = anyonePerm ? anyonePerm.id : null;
-    selectShareAnyone.value = anyonePerm ? (anyonePerm.role === 'writer' ? 'writer' : 'reader') : 'off';
+    // With several "anyone" permissions, the dropdown shows the most permissive one.
+    const anyonePerms = permissions.filter(p => p.type === 'anyone');
+    selectShareAnyone.value = anyonePerms.some(p => p.role === 'writer')
+        ? 'writer'
+        : (anyonePerms.length > 0 ? 'reader' : 'off');
 
     const userPerms = permissions.filter(p => p.type === 'user' || p.type === 'group');
     sharePermissionsList.innerHTML = userPerms.map((perm) => {
@@ -344,38 +350,64 @@ if (shareModal) {
         }
     });
 
+    // Applies the "General access" choice against the live permission list: the new
+    // permission is created first, every other "anyone" permission is then removed,
+    // and success is reported only once Drive confirms the requested state.
     selectShareAnyone?.addEventListener('change', async () => {
-        if (!driveState.currentDriveFileId) return;
+        const fileId = driveState.currentDriveFileId;
+        if (!fileId) return;
         const targetMode = selectShareAnyone.value;
+        const base = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`;
+        let failure = null;
+
         try {
-            if (activeAnyonePermissionId) {
-                await driveFetch(
-                    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveState.currentDriveFileId)}/permissions/${encodeURIComponent(activeAnyonePermissionId)}`,
-                    { method: 'DELETE' }
-                );
-                activeAnyonePermissionId = null;
-            }
+            const currentAnyone = (await fetchDrivePermissions(fileId)).filter(p => p.type === 'anyone');
+            let keepId = null;
             if (targetMode === 'reader' || targetMode === 'writer') {
-                const res = await driveFetch(
-                    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveState.currentDriveFileId)}/permissions`,
-                    {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ type: 'anyone', role: targetMode })
-                    }
-                );
+                const res = await driveFetch(base, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ type: 'anyone', role: targetMode })
+                });
                 if (!res.ok) {
                     const err = await res.json().catch(() => ({}));
                     throw new Error(err?.error?.message || `HTTP ${res.status}`);
                 }
+                keepId = (await res.json()).id;
             }
-            showToast(t('modal.shareAnyoneUpdatedToast'), 'success');
-            const updated = await fetchDrivePermissions(driveState.currentDriveFileId);
-            renderSharePermissions(updated);
+            const results = await Promise.allSettled(
+                currentAnyone
+                    .filter(p => p.id !== keepId)
+                    .map(p => deletePermissionOrThrow(base, p.id))
+            );
+            const rejected = results.find(r => r.status === 'rejected');
+            if (rejected) throw rejected.reason;
         } catch (error) {
-            showToast(t('drive.errPrefix', { message: error.message }), 'error');
+            failure = error;
+        }
+
+        const latest = await fetchDrivePermissions(fileId).catch((error) => {
+            failure = failure || error;
+            return null;
+        });
+        if (latest) renderSharePermissions(latest);
+
+        if (!failure && selectShareAnyone.value === targetMode) {
+            showToast(t('modal.shareAnyoneUpdatedToast'), 'success');
+        } else {
+            const message = failure?.message || selectShareAnyone.selectedOptions[0]?.textContent || '';
+            showToast(t('drive.errPrefix', { message }), 'error');
         }
     });
+}
+
+// Deletes a Drive permission; a permission that no longer exists counts as deleted.
+async function deletePermissionOrThrow(base, permId) {
+    const res = await driveFetch(`${base}/${encodeURIComponent(permId)}`, { method: 'DELETE' });
+    if (!res.ok && res.status !== 404) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error?.message || `HTTP ${res.status}`);
+    }
 }
 
 async function copyDriveShareLink() {
@@ -585,11 +617,18 @@ async function openFromGoogleDrive() {
     }
 }
 
+const DRIVE_ID_RE = /^[A-Za-z0-9_-]{10,128}$/;
+
+// Returns the Drive file ID from a `#drive=` link, or null if it is malformed.
 function extractDriveIdFromHash() {
     const hash = window.location.hash || '';
     if (!hash.startsWith('#drive=')) return null;
-    const rawId = decodeURIComponent(hash.slice('#drive='.length)).trim();
-    return rawId || null;
+    try {
+        const id = decodeURIComponent(hash.slice('#drive='.length)).trim();
+        return DRIVE_ID_RE.test(id) ? id : null;
+    } catch {
+        return null;
+    }
 }
 
 function checkAndLoadDriveHash() {

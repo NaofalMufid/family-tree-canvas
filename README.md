@@ -55,7 +55,7 @@ Interaksi pengguna
 
 | Area | Implementasi |
 | --- | --- |
-| UI dan graph engine | HTML, Tailwind Play CDN, CSS, dan JavaScript browser |
+| UI dan graph engine | HTML, Tailwind CSS (dikompilasi), CSS, dan JavaScript browser |
 | Penyimpanan utama | IndexedDB |
 | Fallback penyimpanan | localStorage |
 | Enkripsi cadangan | Web Crypto API: PBKDF2 SHA-256 + AES-GCM 256-bit |
@@ -78,20 +78,27 @@ family-tree-canvas/
 ├── assets/
 │   ├── README.md                 # Peta tanggung jawab aset dan urutan script
 │   ├── css/
-│   │   └── app.css               # Style khusus kanvas, kartu, dan animasi
+│   │   ├── app.css               # Style khusus kanvas, kartu, dan animasi
+│   │   ├── tailwind.input.css    # Sumber build Tailwind
+│   │   └── tailwind.css          # Hasil build Tailwind (di-commit)
+│   ├── vendor/
+│   │   └── lucide-1.88.0.min.js  # Lucide Icons (self-hosted, versi tetap)
 │   └── js/
-│       ├── tailwind-config.js     # Token font dan shadow Tailwind
 │       ├── google-config.js       # Konfigurasi browser Google API
 │       ├── app-core.js            # State, storage, graph, render, foto, layout
 │       ├── data-transfer.js       # Import/export JSON dan enkripsi
 │       ├── google-drive.js        # OAuth, Picker, dan operasi Drive
 │       ├── ui-interactions.js     # Search, pan/zoom, toolbar, inisialisasi
-│       └── pwa.js                 # Registrasi PWA dan status jaringan
+│       ├── pwa.js                 # Registrasi PWA dan status jaringan
+│       └── privacy.js             # Pengalih bahasa halaman privasi
 ├── index.html                     # Struktur UI aplikasi
 ├── privacy.html                   # Kebijakan privasi dan Google API disclosure
 ├── manifest.json                  # Web App Manifest
 ├── sw.js                          # Service worker dan strategi cache
 ├── icon.svg                       # Ikon aplikasi
+├── _headers                       # Header keamanan (CSP, dll.) untuk Cloudflare
+├── tailwind.config.js             # Tema dan sumber kelas Tailwind
+├── package.json                   # Script build CSS
 ├── .gitignore
 └── README.md
 ```
@@ -108,8 +115,8 @@ Untuk menjalankan fitur utama:
   JavaScript modern.
 - Static HTTP server lokal. Membuka `index.html` melalui `file://` tidak cukup
   untuk service worker dan OAuth Google.
-- Koneksi internet pada kunjungan awal karena Tailwind, Lucide,
-  `html-to-image`, Google Fonts, dan library Google dimuat dari CDN.
+- Koneksi internet pada kunjungan awal karena Google Fonts dan library Google
+  dimuat dari CDN. Tailwind CSS dan Lucide di-host bersama aplikasi.
 
 Untuk fitur Google Drive, dibutuhkan project Google Cloud dengan:
 
@@ -119,7 +126,9 @@ Untuk fitur Google Drive, dibutuhkan project Google Cloud dengan:
 - OAuth Client ID bertipe **Web application**.
 - Browser API key.
 
-Node.js, npm, database, dan server backend tidak diperlukan.
+Database dan server backend tidak diperlukan. Node.js dan npm hanya diperlukan
+untuk membangun ulang `assets/css/tailwind.css` (lihat
+[Membangun ulang Tailwind CSS](#membangun-ulang-tailwind-css)).
 
 ## Menjalankan secara lokal
 
@@ -155,6 +164,20 @@ Untuk menguji PWA atau perubahan service worker:
 
 Jika cache lama masih digunakan setelah mengubah service worker, naikkan nilai
 `CACHE_NAME` di `sw.js`.
+
+## Membangun ulang Tailwind CSS
+
+Kelas Tailwind dikompilasi menjadi `assets/css/tailwind.css`, dan file hasilnya
+ikut di-commit sehingga hosting tidak memerlukan proses build. Jalankan ulang
+build setiap kali menambah atau mengubah kelas Tailwind di `index.html` atau
+`assets/js/*.js`:
+
+```bash
+npm install
+npm run build:css
+```
+
+Tema (font dan shadow) diatur di `tailwind.config.js`.
 
 ## Mengaktifkan Google Drive
 
@@ -214,11 +237,13 @@ Saat menambah atau mengubah fitur:
 
 1. Tempatkan perubahan pada file sesuai tanggung jawabnya.
 2. Hindari menambahkan data keluarga asli atau file backup ke repository.
-3. Jika menambah aset yang wajib tersedia offline, masukkan path-nya ke
+3. Jika menambah atau mengubah kelas Tailwind, jalankan `npm run build:css`
+   dan commit `assets/css/tailwind.css`.
+4. Jika menambah aset yang wajib tersedia offline, masukkan path-nya ke
    `CORE_ASSETS` pada `sw.js`.
-4. Naikkan `CACHE_NAME` ketika isi cache aplikasi berubah.
-5. Uji desktop dan mobile, khususnya toolbar, pan/zoom, modal, dan dropdown.
-6. Uji aplikasi dalam keadaan online dan offline.
+5. Naikkan `CACHE_NAME` ketika isi cache aplikasi berubah.
+6. Uji desktop dan mobile, khususnya toolbar, pan/zoom, modal, dan dropdown.
+7. Uji aplikasi dalam keadaan online dan offline.
 
 Checklist minimum sebelum mengirim perubahan:
 
