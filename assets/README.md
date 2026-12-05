@@ -6,14 +6,17 @@ bersifat penting karena setiap file memakai global browser yang sama.
 | File | Tanggung jawab |
 | --- | --- |
 | `css/app.css` | Reset, kanvas, kartu keluarga, animasi, dan style khusus non-Tailwind |
+| `css/tailwind.input.css` | Sumber build Tailwind (`npm run build:css`) |
+| `css/tailwind.css` | Hasil build Tailwind; jangan diedit manual |
+| `vendor/lucide-1.88.0.min.js` | Lucide Icons versi tetap, di-host sendiri |
 | `js/i18n.js` | Kamus multi-bahasa (`SUPPORTED_LANGUAGES`, `translations`), `t()`, dan `setLanguage()` |
-| `js/tailwind-config.js` | Token font dan shadow Tailwind Play CDN |
 | `js/google-config.js` | Client ID, browser API key, dan scope Google Drive |
 | `js/app-core.js` | State utama, IndexedDB/localStorage, render kanvas, node, foto, auto-layout, privasi, dan export PNG |
 | `js/data-transfer.js` | Export/import JSON serta enkripsi/dekripsi AES-GCM |
 | `js/google-drive.js` | OAuth GIS, Google Picker, create/update/download file Drive, dan UI sinkronisasi |
 | `js/ui-interactions.js` | Quick Search, pan/zoom, toolbar, shortcut, serta inisialisasi aplikasi |
 | `js/pwa.js` | Registrasi service worker, status jaringan, dan install prompt |
+| `js/privacy.js` | Pengalih bahasa pada `privacy.html` |
 
 ## Menambah Bahasa Baru (i18n)
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'family-tree-v11';
+const CACHE_NAME = 'family-tree-v12';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -6,29 +6,26 @@ const CORE_ASSETS = [
   './manifest.json',
   './icon.svg',
   './assets/css/app.css',
+  './assets/css/tailwind.css',
+  './assets/vendor/lucide-1.88.0.min.js',
   './assets/js/i18n.js',
-  './assets/js/tailwind-config.js',
   './assets/js/google-config.js',
   './assets/js/app-core.js',
   './assets/js/data-transfer.js',
   './assets/js/google-drive.js',
   './assets/js/ui-interactions.js',
-  './assets/js/pwa.js'
+  './assets/js/pwa.js',
+  './assets/js/privacy.js'
 ];
 
 // Dependensi ini diperlukan agar tampilan dan ekspor tetap berfungsi setelah
 // halaman pertama kali berhasil dimuat saat online. Kegagalan satu CDN tidak
 // boleh menggagalkan pemasangan service worker.
 const EXTERNAL_ASSETS = [
-  'https://cdn.tailwindcss.com/',
-  'https://unpkg.com/lucide@latest',
   'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap'
 ];
 
 const CACHEABLE_EXTERNAL_ORIGINS = new Set([
-  'https://cdn.tailwindcss.com',
-  'https://unpkg.com',
-  'https://cdn.jsdelivr.net',
   'https://fonts.googleapis.com',
   'https://fonts.gstatic.com'
 ]);
@@ -40,8 +37,8 @@ self.addEventListener('install', (event) => {
         await cache.addAll(CORE_ASSETS);
         await Promise.all(EXTERNAL_ASSETS.map(async (asset) => {
           try {
-            const response = await fetch(asset, { mode: 'cors' });
-            if (response.ok || response.type === 'opaque') await cache.put(asset, response);
+            const response = await fetch(asset, { mode: 'cors', credentials: 'omit' });
+            if (response.ok) await cache.put(asset, response);
           } catch (error) {
             // CDN bersifat tambahan; aplikasi lokal tetap dapat dipasang.
             console.warn('Tidak dapat menyimpan aset eksternal:', asset, error);
@@ -96,17 +93,24 @@ self.addEventListener('fetch', (event) => {
         })))
     );
   } else if (isCacheableExternal) {
-    // Cache-First untuk aset CDN eksternal (Tailwind, html-to-image, font)
+    // Stale-While-Revalidate untuk font eksternal: sajikan cache, lalu perbarui
+    // di latar belakang. Hanya respons CORS yang berhasil (bukan opaque) disimpan.
     event.respondWith(
       caches.match(request).then((cached) => {
-        if (cached) return cached;
-        return fetch(request).then((response) => {
-          if (response && (response.ok || response.type === 'opaque')) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        }).catch(() => new Response('Aset tidak tersedia saat offline.', {
+        const networkFetch = fetch(request.url, { mode: 'cors', credentials: 'omit' })
+          .then((response) => {
+            if (response && response.ok) {
+              const clone = response.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+            }
+            return response;
+          });
+
+        if (cached) {
+          event.waitUntil(networkFetch.catch(() => undefined));
+          return cached;
+        }
+        return networkFetch.catch(() => new Response('Aset tidak tersedia saat offline.', {
           status: 503,
           statusText: 'Service Unavailable'
         }));
