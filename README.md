@@ -14,23 +14,90 @@ Data silsilah dan foto diproses di browser pengguna. Integrasi Google Drive
 bersifat opsional dan, ketika digunakan, berkomunikasi langsung dari browser ke
 Google API atas tindakan eksplisit pengguna.
 
-**Live demo:** [family-tree-canvas.valnobcc.workers.dev](https://family-tree-canvas.valnobcc.workers.dev/)
-
 ## Fitur
 
 - Kanvas interaktif dengan pan, zoom, drag kartu, dan reset viewport.
-- Penambahan relasi orang tua, pasangan, dan anak.
+- Penambahan anggota hanya dari kartu yang sudah ada (tambah orang tua,
+  pasangan, atau anak), mengikuti [aturan silsilah](#aturan-silsilah).
+- Status pernikahan per pasangan: menikah, cerai, atau cerai mati.
 - Penyuntingan data anggota langsung pada kartu.
 - Auto-layout untuk merapikan hierarki keluarga.
 - Kompresi foto profil di browser hingga maksimal `200 × 200` piksel.
 - Quick Search dengan `Ctrl+K` atau `Cmd+K` dan fokus otomatis ke kartu.
 - Auto-save lokal menggunakan IndexedDB dengan fallback localStorage.
 - Export dan import JSON, termasuk enkripsi opsional berbasis password.
+- Status hidup/wafat per anggota: klik label "Hidup"/"Wafat" pada kartu. Kartu
+  anggota yang sudah wafat tampil abu-abu (juga pada export PNG).
+- Export dan import CSV untuk Excel / Google Sheets (lihat format CSV di bawah).
+- Validasi import: file JSON atau CSV yang melanggar aturan silsilah ditolak
+  seluruhnya, daftar lengkap error ditampilkan (dapat disalin), dan silsilah
+  saat ini tidak berubah.
 - PBKDF2 SHA-256 dan AES-GCM 256-bit melalui Web Crypto API.
 - Export keseluruhan pohon sebagai PNG HD.
 - Integrasi Google Drive opsional menggunakan OAuth, Google Picker, dan Drive
   REST API v3.
 - Progressive Web App yang dapat dipasang dan digunakan kembali saat offline.
+
+## Aturan silsilah
+
+Aturan ini menjaga garis keturunan tetap jelas. Semua aturan berada di
+[`assets/js/family-rules.js`](./assets/js/family-rules.js) dan dipakai bersama
+oleh tombol kartu, pengubah gender, menu status pernikahan, validasi import,
+dan pemeriksaan data tersimpan. Penjelasan lengkap tersedia di
+[`docs/FAMILY_RULES.md`](./docs/FAMILY_RULES.md).
+
+| Aturan | Keterangan |
+| --- | --- |
+| Gender | Hanya laki-laki atau perempuan. Anggota tanpa gender (termasuk data lama bernilai `neutral`) ditandai "Pilih gender", dan relasinya tidak dapat ditambah sebelum gender dipilih. |
+| Orang tua | Maksimal 2: satu ayah dan satu ibu. Tombol "Tambah orang tua" nonaktif jika sudah ada 2. |
+| Pasangan | Harus berbeda gender. Perempuan maksimal **1** pasangan aktif. Laki-laki maksimal **4** pasangan aktif. |
+| Status pernikahan | `married` (menikah), `divorced` (cerai), atau `widowed` (cerai mati). Hanya `married` yang dihitung dalam batas pasangan, sehingga perempuan dapat menikah lagi setelah status pasangannya cerai atau cerai mati. |
+| Keturunan | Tidak boleh ada lingkaran (seseorang menjadi leluhurnya sendiri), relasi ke diri sendiri, atau relasi pasangan ganda antara dua orang yang sama. |
+
+Perilaku pada kartu:
+
+- **Tambah orang tua:** orang tua pertama dibuat sebagai ayah. Orang tua kedua
+  otomatis berlawanan gender dengan yang pertama. Jika orang tua pertama sudah
+  punya pasangan dengan gender itu, aplikasi menawarkan untuk menghubungkan
+  pasangan tersebut.
+- **Tambah pasangan:** gender pasangan baru otomatis berlawanan. Tombol nonaktif
+  jika batas pasangan aktif sudah tercapai.
+- **Tambah anak:** anak dari laki-laki yang memiliki lebih dari satu istri
+  (termasuk mantan istri) meminta pilihan ibu, termasuk opsi "Ibu tidak
+  diketahui".
+- **Status pernikahan:** klik garis pasangan untuk mengubah status atau
+  menghapus hubungan. Garis cerai tampil putus-putus, dan garis cerai mati
+  tampil pudar.
+- **Ganti gender** ditolak jika melanggar aturan, misalnya laki-laki dengan
+  2 istri diubah menjadi perempuan.
+- Pohon selalu berisi minimal satu orang, sehingga anggota terakhir tidak dapat
+  dihapus.
+- Tombol yang ditolak aturan tampil redup, dengan tooltip berisi alasannya.
+
+### Format CSV
+
+Kolom: `id, name, gender, years, role, father_id, mother_id, spouse_id, spouse_status, deceased`.
+Hanya `id` dan `name` yang wajib. Pemisah `,` atau `;` dikenali otomatis.
+
+- `gender`: `male`/`female` (juga `L`, `P`, `Laki-laki`, `Perempuan`). Kosong
+  berarti belum dipilih; kartu menampilkan tanda "Pilih gender".
+- `father_id`, `mother_id`, `spouse_id` merujuk ke `id` baris lain. Id yang
+  tidak ada di file adalah error.
+- `spouse_status` berlaku untuk pasangan `spouse_id` pada baris itu:
+  `married`, `divorced`, atau `widowed`. Kosong berarti `married`; nilai lain
+  adalah error. Jika `spouse_id` kosong, `spouse_status` diabaikan.
+- `deceased`: `yes`/`no` (juga `ya`, `tidak`, `wafat`, `hidup`). Kosong berarti
+  dilihat dari `years`: dua tahun seperti `1948 - 2021` berarti sudah wafat.
+- Satu baris hanya memuat satu pasangan. Untuk laki-laki dengan beberapa istri,
+  isi `spouse_id` di baris tiap istri dengan id suaminya. Export memakai cara
+  yang sama. Jika suatu pasangan tetap tidak muat, export menambah baris
+  dengan `id` yang sama dan `name` kosong yang hanya berisi relasi tambahan.
+- Nilai yang diawali `=`, `+`, `-`, atau `@` diekspor dengan awalan `'` agar
+  tidak dijalankan sebagai rumus; awalan itu dibuang lagi saat import.
+
+Data lama di penyimpanan browser yang melanggar aturan tetap dimuat. Daftar
+masalahnya ditampilkan sekali, dan penambahan relasi pada anggota terkait
+diblokir sampai masalahnya diperbaiki.
 
 ## Arsitektur dan alur data
 
@@ -86,12 +153,16 @@ family-tree-canvas/
 │   └── js/
 │       ├── google-config.js       # Konfigurasi browser Google API
 │       ├── app-core.js            # State, storage, graph, render, foto, layout
-│       ├── data-transfer.js       # Import/export JSON dan enkripsi
+│       ├── family-rules.js        # Aturan relasi keluarga (fungsi murni)
+│       ├── data-transfer.js       # Import/export JSON & CSV, validasi, enkripsi
 │       ├── google-drive.js        # OAuth, Picker, dan operasi Drive
 │       ├── ui-interactions.js     # Search, pan/zoom, toolbar, inisialisasi
 │       ├── pwa.js                 # Registrasi PWA dan status jaringan
 │       └── privacy.js             # Pengalih bahasa halaman privasi
 ├── index.html                     # Struktur UI aplikasi
+├── docs/
+│   ├── FAMILY_RULES.md            # Aturan silsilah, perilaku UI, dan validasi import
+│   └── SECURITY_AUDIT_REPORT.md   # Laporan audit keamanan
 ├── privacy.html                   # Kebijakan privasi dan Google API disclosure
 ├── manifest.json                  # Web App Manifest
 ├── sw.js                          # Service worker dan strategi cache
@@ -247,11 +318,16 @@ Saat menambah atau mengubah fitur:
 
 Checklist minimum sebelum mengirim perubahan:
 
-- Tambah, edit, drag, dan hapus anggota tetap berfungsi.
-- Relasi orang tua, pasangan, dan anak tetap tergambar.
+- Tambah (dari kartu), edit, drag, dan hapus anggota tetap berfungsi.
+- Relasi orang tua, pasangan, dan anak tetap tergambar, termasuk gaya garis
+  status pernikahan.
+- Aturan silsilah tetap berlaku: orang tua ketiga, pasangan aktif kedua untuk
+  perempuan, dan pasangan aktif kelima untuk laki-laki ditolak.
 - Auto-save lokal serta reload state berhasil.
 - Pan/zoom tidak memicu indikator perubahan data.
 - Export/import JSON biasa dan terenkripsi berhasil.
+- Import file yang melanggar aturan ditolak dengan daftar error; export CSV lalu
+  import ulang menghasilkan struktur yang sama.
 - Export PNG berhasil.
 - Quick Search dan shortcut keyboard berhasil.
 - Google Drive Save, Open, dan Quick Sync berhasil jika konfigurasi tersedia.

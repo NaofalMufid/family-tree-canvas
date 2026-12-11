@@ -228,7 +228,10 @@ async function loadStateFromStorage() {
     return null;
 }
 
-function scheduleAutoSave() {
+// Saves the tree shortly after a change. Unless told the change cannot affect
+// relationships (text edits, dragging), relation buttons are re-checked too.
+function scheduleAutoSave({ relationsChanged = true } = {}) {
+    if (relationsChanged) refreshRelationButtons();
     if (saveStatusEl) {
         saveStatusEl.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span> <span>${escapeHtml(t('header.saving'))}</span>`;
     }
@@ -261,6 +264,7 @@ function getSampleFamilyData() {
                 years: '1948 - 2021',
                 role: 'Kakek • Pensiunan Guru',
                 gender: 'male',
+                deceased: true,
                 photo: null,
                 x: -170,
                 y: -260
@@ -471,25 +475,266 @@ function getGenderBadgeInfo(gender) {
         };
     }
     return {
-        label: t('node.genderNeutral'),
-        badgeClass: 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200/70',
+        label: t('node.chooseGender'),
+        badgeClass: 'bg-amber-100 text-amber-800 border-amber-300 hover:bg-amber-200/80',
         avatarBg: 'bg-slate-100 text-slate-600 border-slate-200',
-        icon: '•'
+        icon: '!',
+        isUnset: true
     };
 }
 
-function cycleGender(current) {
-    if (current === 'male') return 'female';
-    if (current === 'female') return 'neutral';
-    return 'male';
+// Pill showing whether a person is living or deceased; clicking it switches the
+// status. The deceased pill is kept in PNG exports, the living one is not.
+function renderLifeStatusPill(node, isReadOnly) {
+    const deceased = node.deceased === true;
+    const cursor = isReadOnly ? 'cursor-default' : 'cursor-pointer';
+    const title = isReadOnly ? '' : `title="${escapeHtml(t(deceased ? 'node.markLivingTitle' : 'node.markDeceasedTitle'))}"`;
+    if (deceased) {
+        return `<button type="button" data-action="toggle-life" ${isReadOnly ? 'disabled' : ''} aria-pressed="true" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold transition shrink-0 ${cursor} bg-slate-700 text-white border-slate-700 hover:bg-slate-600" ${title}>
+                <i data-lucide="flower-2" class="w-3 h-3"></i><span>${escapeHtml(t('node.lifeDeceased'))}</span>
+            </button>`;
+    }
+    return `<button type="button" data-action="toggle-life" ${isReadOnly ? 'disabled' : ''} aria-pressed="false" class="no-export inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold transition shrink-0 ${cursor} bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100" ${title}>
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span><span>${escapeHtml(t('node.lifeLiving'))}</span>
+            </button>`;
+}
+
+// Marks a person as deceased (true) or living (false).
+function setNodeDeceased(nodeId, deceased) {
+    if (appState.isReadOnly) return false;
+    const node = appState.nodes.find(n => n.id === nodeId);
+    if (!node || (node.deceased === true) === deceased) return false;
+    node.deceased = deceased;
+    renderAll();
+    scheduleAutoSave({ relationsChanged: false });
+    return true;
+}
+
+// Applies a gender to a node after checking it against the relationship rules.
+// Returns true when the change was applied.
+function setNodeGender(nodeId, gender) {
+    if (appState.isReadOnly) return false;
+    const node = appState.nodes.find(n => n.id === nodeId);
+    if (!node || node.gender === gender) return false;
+
+    const check = FamilyRules.canSetGender(appState.nodes, appState.edges, nodeId, gender);
+    if (!check.ok) {
+        showToast(t('alerts.genderChangeRefused', { reason: check.message }), 'error');
+        return false;
+    }
+
+    node.gender = gender;
+    renderAll();
+    scheduleAutoSave();
+    return true;
+}
+
+// Switches a node between male and female. Unset nodes use the gender menu instead.
+function toggleNodeGender(nodeId) {
+    const node = appState.nodes.find(n => n.id === nodeId);
+    if (!node || !FamilyRules.isValidGender(node.gender)) return false;
+    return setNodeGender(nodeId, FamilyRules.oppositeGender(node.gender));
+}
+
+function closeGenderMenus(exceptMenu = null) {
+    document.querySelectorAll('[data-gender-menu]').forEach(menu => {
+        if (menu !== exceptMenu) menu.classList.add('hidden');
+    });
+}
+
+// Opens the male/female menu on a node card that has no gender yet.
+function openGenderMenu(nodeId) {
+    if (appState.isReadOnly) return;
+    const menu = document.querySelector(`#node-el-${CSS.escape(nodeId)} [data-gender-menu]`);
+    if (!menu) return;
+    closeGenderMenus(menu);
+    menu.classList.remove('hidden');
+}
+
+document.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('[data-gender-menu], [data-action="choose-gender"]')) return;
+    closeGenderMenus();
+}, true);
+
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeGenderMenus();
+});
+
+// ----------------------------------------------------------------------------
+// Spouse status menu: opened by clicking a spouse line, sets the marriage
+// status or removes the relationship edge (never the people).
+// ----------------------------------------------------------------------------
+let spouseStatusMenuEl = null;
+let spouseStatusMenuEdgeId = null;
+
+function getSpouseStatusMenu() {
+    if (spouseStatusMenuEl) return spouseStatusMenuEl;
+    const menu = document.createElement('div');
+    menu.id = 'spouse-status-menu';
+    menu.setAttribute('role', 'menu');
+    menu.className = 'hidden fixed z-[60] min-w-[11rem] p-1 rounded-xl bg-white border border-slate-200 shadow-xl text-xs';
+    menu.addEventListener('click', (e) => {
+        const item = e.target.closest('[data-spouse-action]');
+        if (!item || !spouseStatusMenuEdgeId) return;
+        const edgeId = spouseStatusMenuEdgeId;
+        closeSpouseStatusMenu();
+        if (item.dataset.spouseAction === 'remove') {
+            removeSpouseEdge(edgeId);
+        } else {
+            setSpouseStatus(edgeId, item.dataset.spouseAction);
+        }
+    });
+    document.body.appendChild(menu);
+    spouseStatusMenuEl = menu;
+    return menu;
+}
+
+function openSpouseStatusMenu(edgeId, clientX, clientY) {
+    if (appState.isReadOnly) return;
+    const edge = appState.edges.find(e => e.id === edgeId && e.type === 'spouse');
+    if (!edge) return;
+    const nodeName = (id) => {
+        const n = appState.nodes.find(x => x.id === id);
+        return (n && n.name) || t('node.untitled');
+    };
+    const current = FamilyRules.getSpouseStatus(edge);
+    const menu = getSpouseStatusMenu();
+    const item = (status) => `
+        <button type="button" role="menuitemradio" aria-checked="${status === current}" data-spouse-action="${status}"
+            class="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left font-semibold cursor-pointer transition ${status === current ? 'bg-slate-100 text-slate-900' : 'text-slate-600 hover:bg-slate-50'}">
+            <span>${escapeHtml(t(`spouseStatus.${status}`))}</span>
+            ${status === current ? '<span aria-hidden="true">✓</span>' : ''}
+        </button>`;
+    menu.innerHTML = `
+        <p class="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold text-slate-400 truncate max-w-[14rem]">${escapeHtml(nodeName(edge.source))} &amp; ${escapeHtml(nodeName(edge.target))}</p>
+        ${FamilyRules.SPOUSE_STATUSES.map(item).join('')}
+        <div class="my-1 h-px bg-slate-100"></div>
+        <button type="button" role="menuitem" data-spouse-action="remove"
+            class="w-full px-2.5 py-1.5 rounded-lg text-left font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer transition">
+            ${escapeHtml(t('spouseStatus.remove'))}
+        </button>`;
+    spouseStatusMenuEdgeId = edgeId;
+    menu.classList.remove('hidden');
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(clientX + 6, window.innerWidth - rect.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(clientY + 6, window.innerHeight - rect.height - 8))}px`;
+}
+
+function closeSpouseStatusMenu() {
+    if (spouseStatusMenuEl) spouseStatusMenuEl.classList.add('hidden');
+    spouseStatusMenuEdgeId = null;
+}
+
+// Changes a spouse edge's status after checking the active-spouse limits.
+function setSpouseStatus(edgeId, status) {
+    if (appState.isReadOnly) return false;
+    const edge = appState.edges.find(e => e.id === edgeId && e.type === 'spouse');
+    if (!edge || FamilyRules.getSpouseStatus(edge) === status) return false;
+    const check = FamilyRules.canSetSpouseStatus(appState.nodes, appState.edges, edgeId, status);
+    if (!check.ok) {
+        showToast(t('alerts.spouseStatusRefused', { reason: check.message }), 'error');
+        return false;
+    }
+    edge.status = status;
+    renderAll();
+    scheduleAutoSave();
+    showToast(t('alerts.spouseStatusChanged', { status: t(`spouseStatus.${status}`) }), 'success');
+    return true;
+}
+
+// Deletes one spouse edge; both people stay in the tree.
+function removeSpouseEdge(edgeId) {
+    if (appState.isReadOnly) return false;
+    const before = appState.edges.length;
+    appState.edges = appState.edges.filter(e => !(e.id === edgeId && e.type === 'spouse'));
+    if (appState.edges.length === before) return false;
+    renderAll();
+    scheduleAutoSave();
+    showToast(t('alerts.relationshipRemoved'), 'info');
+    return true;
+}
+
+edgesLayer.addEventListener('click', (e) => {
+    const group = e.target.closest('[data-edge-id]');
+    if (!group || appState.isReadOnly) return;
+    e.stopPropagation();
+    openSpouseStatusMenu(group.dataset.edgeId, e.clientX, e.clientY);
+});
+
+document.addEventListener('pointerdown', (e) => {
+    if (!spouseStatusMenuEl || spouseStatusMenuEl.classList.contains('hidden')) return;
+    if (spouseStatusMenuEl.contains(e.target)) return;
+    closeSpouseStatusMenu();
+}, true);
+
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeSpouseStatusMenu();
+});
+
+window.addEventListener('wheel', closeSpouseStatusMenu, { passive: true });
+
+const SPOUSE_EDGE_HIT_WIDTH = 14;
+const SPOUSE_EDGE_STYLES = {
+    married: { stroke: '#f43f5e', opacity: 0.65, dash: null, markerOpacity: 1, markerFill: '#fff1f2', markerStroke: '#fda4af', markerText: '#e11d48' },
+    divorced: { stroke: '#64748b', opacity: 0.75, dash: [6, 5], markerOpacity: 1, markerFill: '#f8fafc', markerStroke: '#cbd5e1', markerText: '#64748b' },
+    widowed: { stroke: '#64748b', opacity: 0.35, dash: null, markerOpacity: 0.6, markerFill: '#f8fafc', markerStroke: '#cbd5e1', markerText: '#64748b' }
+};
+
+// Curve between two spouses in world coordinates, shared by the screen and PNG renderers.
+// Side by side, the curve joins the facing card edges at mid-height. When another card
+// sits in that path (for example a man's earlier wives between him and a later wife),
+// the curve arcs over the cards instead, higher for farther partners.
+function getSpouseEdgeGeometry(a, b) {
+    const aIsLeft = num(a.x) <= num(b.x);
+    const left = aIsLeft ? a : b;
+    const right = aIsLeft ? b : a;
+    const hLeft = getNodeActualHeight(left.id);
+    const hRight = getNodeActualHeight(right.id);
+    const lx = num(left.x), ly = num(left.y);
+    const rx = num(right.x), ry = num(right.y);
+
+    const x1 = lx + NODE_WIDTH;
+    const y1 = ly + hLeft / 2;
+    const x2 = rx;
+    const y2 = ry + hRight / 2;
+
+    const bandTop = Math.min(y1, y2) - 6;
+    const bandBottom = Math.max(y1, y2) + 6;
+    const blockers = x2 - x1 > 80 ? appState.nodes.filter(n => {
+        if (n.id === left.id || n.id === right.id) return false;
+        const nx = num(n.x), ny = num(n.y);
+        return nx + NODE_WIDTH > x1 && nx < x2
+            && ny < bandBottom && ny + getNodeActualHeight(n.id) > bandTop;
+    }).length : 0;
+
+    let p;
+    if (blockers > 0) {
+        // Arcs over more cards start nearer the card edges and rise higher, so arcs
+        // from one person to several partners nest without crossing. The height stays
+        // under the auto-layout row gap so it never passes behind the generation above.
+        const level = Math.min(blockers, 4);
+        const sx = lx + NODE_WIDTH * (0.92 - 0.08 * level);
+        const ex = rx + NODE_WIDTH * (0.08 + 0.08 * level);
+        const lift = 22 + 16 * level;
+        const top = Math.min(ly, ry) - lift;
+        p = { x1: sx, y1: ly, c1x: sx, c1y: top, c2x: ex, c2y: top, x2: ex, y2: ry };
+    } else {
+        const cpx = Math.max(36, Math.abs(x2 - x1) * 0.45);
+        p = { x1, y1, c1x: x1 + cpx, c1y: y1, c2x: x2 - cpx, c2y: y2, x2, y2 };
+    }
+    // Point at t = 0.5 on the cubic curve, where the status marker sits.
+    p.midX = (p.x1 + 3 * p.c1x + 3 * p.c2x + p.x2) / 8;
+    p.midY = (p.y1 + 3 * p.c1y + 3 * p.c2y + p.y2) / 8;
+    return p;
 }
 
 function renderEdges() {
     const nodeMap = new Map(appState.nodes.map(n => [n.id, n]));
     const svgParts = [];
 
-    // 1. Gambar garis pasangan (spouse)
+    // 1. Spouse lines, styled by marriage status, each with a wide invisible hit path
     const spousePairs = new Map();
+    const isReadOnly = Boolean(appState.isReadOnly);
     appState.edges.forEach(edge => {
         if (edge.type !== 'spouse') return;
         const a = nodeMap.get(edge.source);
@@ -499,32 +744,23 @@ function renderEdges() {
         const pairKey = [a.id, b.id].sort().join('__');
         spousePairs.set(pairKey, [a, b]);
 
-        const ax = num(a.x), ay = num(a.y);
-        const bx = num(b.x), by = num(b.y);
-        const hA = getNodeActualHeight(a.id);
-        const hB = getNodeActualHeight(b.id);
-        const aIsLeft = ax <= bx;
-        const hLeft = aIsLeft ? hA : hB;
-        const hRight = aIsLeft ? hB : hA;
-
-        const x1 = (aIsLeft ? ax : bx) + NODE_WIDTH;
-        const y1 = (aIsLeft ? ay : by) + hLeft / 2;
-        const x2 = aIsLeft ? bx : ax;
-        const y2 = (aIsLeft ? by : ay) + hRight / 2;
-
-        // Jika pasangan berjauhan horizontal, hubungkan sisi dalam; jika vertikal, hubungkan tengah
-        const dx = Math.abs(x2 - x1);
-        const cpx = Math.max(36, dx * 0.45);
-        const d = `M ${x1} ${y1} C ${x1 + cpx} ${y1}, ${x2 - cpx} ${y2}, ${x2} ${y2}`;
-
-        const midX = (x1 + x2) / 2;
-        const midY = (y1 + y2) / 2;
+        const g = getSpouseEdgeGeometry(a, b);
+        const status = FamilyRules.getSpouseStatus(edge);
+        const style = SPOUSE_EDGE_STYLES[status];
+        const d = `M ${g.x1} ${g.y1} C ${g.c1x} ${g.c1y}, ${g.c2x} ${g.c2y}, ${g.x2} ${g.y2}`;
+        const tooltip = `${t(`spouseStatus.${status}`)}${isReadOnly ? '' : ` • ${t('spouseStatus.clickHint')}`}`;
+        const hitEvents = isReadOnly ? 'none' : 'stroke';
+        const markerEvents = isReadOnly ? 'none' : 'all';
 
         svgParts.push(`
-            <g>
-                <path d="${d}" fill="none" stroke="#f43f5e" stroke-width="2.2" stroke-opacity="0.65" class="spouse-edge-path" />
-                <circle cx="${midX}" cy="${midY}" r="9" fill="#fff1f2" stroke="#fda4af" stroke-width="1.5" />
-                <text x="${midX}" y="${midY + 3.5}" text-anchor="middle" font-size="10" fill="#e11d48">♥</text>
+            <g class="spouse-edge" data-edge-id="${escapeHtml(edge.id)}" data-status="${status}" style="cursor:${isReadOnly ? 'default' : 'pointer'}">
+                <title>${escapeHtml(tooltip)}</title>
+                <path d="${d}" fill="none" stroke="transparent" stroke-width="${SPOUSE_EDGE_HIT_WIDTH}" pointer-events="${hitEvents}" class="spouse-edge-hit" />
+                <path d="${d}" fill="none" stroke="${style.stroke}" stroke-width="2.2" stroke-opacity="${style.opacity}"${style.dash ? ` stroke-dasharray="${style.dash.join(' ')}"` : ''} pointer-events="none" class="spouse-edge-path" />
+                <g opacity="${style.markerOpacity}">
+                    <circle cx="${g.midX}" cy="${g.midY}" r="9" fill="${style.markerFill}" stroke="${style.markerStroke}" stroke-width="1.5" pointer-events="${markerEvents}" />
+                    <text x="${g.midX}" y="${g.midY + 3.5}" text-anchor="middle" font-size="10" fill="${style.markerText}" pointer-events="none">♥</text>
+                </g>
             </g>
         `);
     });
@@ -607,7 +843,8 @@ function createNodeElement(node) {
     el.id = `node-el-${node.id}`;
     el.className = 'family-node shadow-node p-3.5 select-none';
     el.dataset.nodeId = node.id;
-    el.dataset.gender = node.gender || 'neutral';
+    el.dataset.gender = FamilyRules.isValidGender(node.gender) ? node.gender : 'unset';
+    el.classList.toggle('is-deceased', node.deceased === true);
     el.style.left = `${node.x}px`;
     el.style.top = `${node.y}px`;
 
@@ -627,12 +864,29 @@ function createNodeElement(node) {
         <!-- Top Accent Bar -->
         <div class="node-accent-bar absolute top-0 left-4 right-4 h-1 rounded-b-full opacity-80"></div>
 
-        <!-- Header Kartu: Toggle Gender & Hapus -->
+        <!-- Header Kartu: Toggle Gender, Status Hidup/Wafat & Hapus -->
         <div class="flex items-center justify-between gap-2 mb-2.5">
+            <div class="flex items-center gap-1.5 min-w-0">
+            ${genderInfo.isUnset ? `
+            <button type="button" data-action="choose-gender" ${isReadOnly ? 'disabled' : ''} aria-haspopup="menu" class="no-export inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold transition ${isReadOnly ? 'cursor-default' : 'cursor-pointer'} ${genderInfo.badgeClass}" title="${escapeHtml(t('node.chooseGenderTitle'))}">
+                <i data-lucide="alert-triangle" class="w-3 h-3"></i>
+                <span>${genderInfo.label}</span>
+            </button>
+            ${isReadOnly ? '' : `
+            <div data-gender-menu role="menu" class="no-export hidden absolute left-3 top-10 z-30 flex gap-1 p-1 rounded-xl bg-white border border-slate-200 shadow-xl">
+                <button type="button" role="menuitem" data-action="set-gender" data-gender="male" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100">
+                    <span>♂</span><span>${escapeHtml(t('node.genderMale'))}</span>
+                </button>
+                <button type="button" role="menuitem" data-action="set-gender" data-gender="female" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100">
+                    <span>♀</span><span>${escapeHtml(t('node.genderFemale'))}</span>
+                </button>
+            </div>`}` : `
             <button type="button" data-action="toggle-gender" ${isReadOnly ? 'disabled' : ''} class="no-export inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold transition ${isReadOnly ? 'cursor-default' : 'cursor-pointer'} ${genderInfo.badgeClass}" ${isReadOnly ? '' : `title="${escapeHtml(t('node.toggleGenderTitle'))}"`}>
                 <span>${genderInfo.icon}</span>
                 <span>${genderInfo.label}</span>
-            </button>
+            </button>`}
+            ${renderLifeStatusPill(node, isReadOnly)}
+            </div>
             ${isReadOnly ? '' : `
             <button type="button" data-action="delete-node" class="no-export p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer" title="${escapeHtml(t('node.deleteTitle'))}">
                 <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
@@ -664,13 +918,13 @@ function createNodeElement(node) {
         ${isReadOnly ? '' : `
         <!-- Quick Relation Action Buttons (Disembunyikan saat Export PNG) -->
         <div class="no-export grid grid-cols-3 gap-1.5 mt-3 pt-2.5 border-t border-slate-100">
-            <button type="button" data-action="add-parent" class="flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg bg-slate-50 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 border border-slate-200/70 hover:border-indigo-200 text-[10px] font-semibold transition cursor-pointer whitespace-nowrap" title="${escapeHtml(t('node.addParentTitle'))}">
+            <button type="button" data-action="add-parent" class="relation-btn flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg bg-slate-50 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 border border-slate-200/70 hover:border-indigo-200 text-[10px] font-semibold transition cursor-pointer whitespace-nowrap" title="${escapeHtml(t('node.addParentTitle'))}">
                 <span>${escapeHtml(t('node.addParent'))}</span>
             </button>
-            <button type="button" data-action="add-spouse" class="flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg bg-slate-50 hover:bg-rose-50 text-slate-600 hover:text-rose-700 border border-slate-200/70 hover:border-rose-200 text-[10px] font-semibold transition cursor-pointer whitespace-nowrap" title="${escapeHtml(t('node.addSpouseTitle'))}">
+            <button type="button" data-action="add-spouse" class="relation-btn flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg bg-slate-50 hover:bg-rose-50 text-slate-600 hover:text-rose-700 border border-slate-200/70 hover:border-rose-200 text-[10px] font-semibold transition cursor-pointer whitespace-nowrap" title="${escapeHtml(t('node.addSpouseTitle'))}">
                 <span>${escapeHtml(t('node.addSpouse'))}</span>
             </button>
-            <button type="button" data-action="add-child" class="flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg bg-slate-50 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 border border-slate-200/70 hover:border-emerald-200 text-[10px] font-semibold transition cursor-pointer whitespace-nowrap" title="${escapeHtml(t('node.addChildTitle'))}">
+            <button type="button" data-action="add-child" class="relation-btn flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg bg-slate-50 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 border border-slate-200/70 hover:border-emerald-200 text-[10px] font-semibold transition cursor-pointer whitespace-nowrap" title="${escapeHtml(t('node.addChildTitle'))}">
                 <span>${escapeHtml(t('node.addChild'))}</span>
             </button>
         </div>`}
@@ -697,7 +951,10 @@ function createNodeElement(node) {
                     avatarSpan.textContent = newInitials || '?';
                 }
             }
-            scheduleAutoSave();
+            if (field === 'name') {
+                refreshRelationButtons([node.id, ...FamilyRules.getChildren(appState.nodes, appState.edges, node.id)]);
+            }
+            scheduleAutoSave({ relationsChanged: false });
         });
     });
 
@@ -711,9 +968,19 @@ function createNodeElement(node) {
             e.stopPropagation();
             const action = btn.dataset.action;
             if (action === 'toggle-gender') {
-                node.gender = cycleGender(node.gender);
-                renderAll();
-                scheduleAutoSave();
+                toggleNodeGender(node.id);
+            } else if (action === 'choose-gender') {
+                const menu = el.querySelector('[data-gender-menu]');
+                if (menu && menu.classList.contains('hidden')) {
+                    openGenderMenu(node.id);
+                } else {
+                    closeGenderMenus();
+                }
+            } else if (action === 'set-gender') {
+                closeGenderMenus();
+                setNodeGender(node.id, btn.dataset.gender);
+            } else if (action === 'toggle-life') {
+                setNodeDeceased(node.id, node.deceased !== true);
             } else if (action === 'delete-node') {
                 deleteNode(node.id);
             } else if (action === 'upload-avatar') {
@@ -768,7 +1035,7 @@ function createNodeElement(node) {
         if (el.hasPointerCapture(e.pointerId)) {
             el.releasePointerCapture(e.pointerId);
         }
-        scheduleAutoSave();
+        scheduleAutoSave({ relationsChanged: false });
     };
 
     el.addEventListener('pointerup', finishNodeDrag);
@@ -780,17 +1047,21 @@ function createNodeElement(node) {
 function applyReadOnlyState() {
     const isReadOnly = Boolean(appState.isReadOnly);
     const readonlyBadge = document.getElementById('readonly-badge');
-    const btnAddNode = document.getElementById('btn-add-node');
     const btnAutoLayout = document.getElementById('btn-auto-layout');
+    const editDivider = document.getElementById('toolbar-divider-edit');
     const btnDriveSave = document.getElementById('btn-drive-save');
     const btnDriveQuickSync = document.getElementById('btn-drive-quicksync');
 
+    if (isReadOnly) {
+        closeSpouseStatusMenu();
+        closeChoiceMenu();
+    }
     if (readonlyBadge) {
         readonlyBadge.classList.toggle('hidden', !isReadOnly);
         readonlyBadge.classList.toggle('inline-flex', isReadOnly);
     }
-    if (btnAddNode) btnAddNode.classList.toggle('hidden', isReadOnly);
     if (btnAutoLayout) btnAutoLayout.classList.toggle('hidden', isReadOnly);
+    if (editDivider) editDivider.classList.toggle('hidden', isReadOnly);
     if (btnDriveSave) btnDriveSave.classList.toggle('hidden', isReadOnly);
     if (btnDriveQuickSync) btnDriveQuickSync.classList.toggle('hidden', isReadOnly);
 }
@@ -802,8 +1073,64 @@ function renderAll() {
     });
     if (window.lucide) lucide.createIcons({ root: nodesLayer });
     renderEdges();
+    refreshRelationButtons();
     updateStatsCounter();
     applyReadOnlyState();
+}
+
+// Rule problems found in the current tree (data saved by older versions can
+// break the family rules). While any remain, the tree is re-checked after each
+// relation change, and relation-adding actions on the affected people are refused.
+let treeRuleIssues = [];
+let ruleBlockedNodeIds = new Set();
+
+function setTreeRuleIssues(issues) {
+    treeRuleIssues = Array.isArray(issues) ? issues : [];
+    ruleBlockedNodeIds = new Set(treeRuleIssues.flatMap(issue => issue.nodeIds || []));
+}
+
+function refreshTreeRuleIssues() {
+    if (treeRuleIssues.length === 0) return;
+    setTreeRuleIssues(FamilyRules.validateTree(appState.nodes, appState.edges));
+}
+
+// The first rule problem involving any of the given people, as a failed
+// check result, or null when none of them is affected.
+function getRuleBlock(...nodeIds) {
+    const ids = nodeIds.filter(id => id && ruleBlockedNodeIds.has(id));
+    if (ids.length === 0) return null;
+    const issue = treeRuleIssues.find(i => (i.nodeIds || []).some(id => ids.includes(id)));
+    if (!issue) return null;
+    return { ok: false, code: 'TREE_RULE_ISSUE', nodeIds: issue.nodeIds, message: t('rules.blockedByIssue', { reason: issue.message }) };
+}
+
+// Re-checks each card's relation buttons against the current tree: a button the
+// family rules refuse is marked disabled and its tooltip gives the reason.
+// Pass node ids to refresh only those cards.
+function refreshRelationButtons(nodeIds = null) {
+    refreshTreeRuleIssues();
+    if (appState.isReadOnly) return;
+    const setState = (btn, check, okTitle) => {
+        if (!btn) return;
+        btn.setAttribute('aria-disabled', String(!check.ok));
+        btn.title = check.ok ? okTitle : check.message;
+    };
+    const ids = nodeIds || appState.nodes.map(n => n.id);
+    ids.forEach(id => {
+        const node = appState.nodes.find(n => n.id === id);
+        const card = document.getElementById(`node-el-${id}`);
+        if (!node || !card) return;
+        const block = getRuleBlock(id);
+        const genderCheck = block || (FamilyRules.isValidGender(node.gender)
+            ? { ok: true }
+            : { ok: false, message: t('rules.genderRequired', { name: nodeDisplayName(node) }) });
+        const parentCheck = genderCheck.ok ? FamilyRules.canAddParent(appState.nodes, appState.edges, id) : genderCheck;
+        const spouseCheck = block || FamilyRules.canAddSpouse(appState.nodes, appState.edges, id);
+
+        setState(card.querySelector('[data-action="add-parent"]'), parentCheck, t('node.addParentTitle'));
+        setState(card.querySelector('[data-action="add-spouse"]'), spouseCheck, t('node.addSpouseTitle'));
+        setState(card.querySelector('[data-action="add-child"]'), genderCheck, t('node.addChildTitle'));
+    });
 }
 
 function updateStatsCounter() {
@@ -815,137 +1142,335 @@ function updateStatsCounter() {
 // ============================================================================
 // 8. MANIPULASI NODE & RELASI (TAMBAH ORTU, PASANGAN, ANAK, HAPUS)
 // ============================================================================
-function addStandaloneNode() {
-    if (appState.isReadOnly) return;
-    const centerWorldX = (window.innerWidth / 2 - appState.viewport.x) / appState.viewport.scale - NODE_WIDTH / 2;
-    const centerWorldY = (window.innerHeight / 2 - appState.viewport.y) / appState.viewport.scale - DEFAULT_NODE_HEIGHT / 2;
-    const jitterX = Math.round((Math.random() - 0.5) * 80);
-    const jitterY = Math.round((Math.random() - 0.5) * 80);
-
-    const newNode = {
+// Builds the single starting person of an empty tree, with gender unset.
+function createRootNode() {
+    return {
         id: generateId('node'),
-        name: t('node.newMemberName'),
-        years: '',
-        role: t('node.newMemberRole'),
-        gender: 'neutral',
+        name: t('node.resetInitialName'),
+        years: t('node.resetInitialYears'),
+        role: t('node.resetInitialRole'),
+        gender: '',
+        deceased: false,
         photo: null,
-        x: Math.round(centerWorldX + jitterX),
-        y: Math.round(centerWorldY + jitterY)
+        x: 0,
+        y: 0
     };
-
-    appState.nodes.push(newNode);
-    renderAll();
-    scheduleAutoSave();
-    showToast(t('alerts.memberAdded'), 'info');
 }
 
+// First x at or to the right of startX where a card fits in the row at y,
+// keeping `gap` pixels from every other card in that row.
+function findFreeSlotX(startX, y, gap = 64) {
+    const rowTop = y - DEFAULT_NODE_HEIGHT;
+    const rowBottom = y + DEFAULT_NODE_HEIGHT;
+    let slotX = startX;
+    let moved = true;
+    while (moved) {
+        moved = false;
+        for (const n of appState.nodes) {
+            if (n.y > rowTop && n.y < rowBottom
+                && n.x < slotX + NODE_WIDTH + gap && n.x + NODE_WIDTH + gap > slotX) {
+                slotX = n.x + NODE_WIDTH + gap;
+                moved = true;
+            }
+        }
+    }
+    return Math.round(slotX);
+}
+
+function createPersonNode(name, gender, x, y) {
+    return { id: generateId('node'), name, years: '', role: '', gender: gender || '', deceased: false, photo: null, x: Math.round(x), y: Math.round(y) };
+}
+
+function nodeDisplayName(node) {
+    return (node && node.name) || t('node.untitled');
+}
+
+function parentRoleLabel(gender) {
+    return gender === 'female' ? t('choice.mother') : t('choice.father');
+}
+
+// Spouses of a node as { node, edge, active }, active marriages first, each group in creation order.
+function getOrderedSpouses(nodeId) {
+    const list = FamilyRules.getSpouseEdges(appState.nodes, appState.edges, nodeId)
+        .map((edge, order) => ({
+            edge,
+            order,
+            active: FamilyRules.isActiveSpouseEdge(edge),
+            node: appState.nodes.find(n => n.id === (edge.source === nodeId ? edge.target : edge.source))
+        }))
+        .filter(s => s.node);
+    return list.sort((a, b) => (a.active === b.active ? a.order - b.order : a.active ? -1 : 1));
+}
+
+function commitRelationChange(message) {
+    renderAll();
+    scheduleAutoSave();
+    showToast(message, 'success');
+}
+
+// Entry point for the card's Add parent / Add spouse / Add child buttons.
 function addRelatedNode(anchorNodeId, relationType) {
     if (appState.isReadOnly) return;
     const anchor = appState.nodes.find(n => n.id === anchorNodeId);
     if (!anchor) return;
 
-    const newNode = {
-        id: generateId('node'),
-        name: relationType === 'parent' ? t('node.newParentName') : relationType === 'spouse' ? t('node.newSpouseName') : t('node.newChildName'),
-        years: '',
-        role: '',
-        gender: relationType === 'spouse'
-            ? (anchor.gender === 'male' ? 'female' : anchor.gender === 'female' ? 'male' : 'neutral')
-            : 'neutral',
-        photo: null,
-        x: anchor.x,
-        y: anchor.y
-    };
-
-    if (relationType === 'spouse') {
-        newNode.x = anchor.x + NODE_WIDTH + 64;
-        newNode.y = anchor.y;
-        appState.nodes.push(newNode);
-        appState.edges.push({
-            id: generateId('edge'),
-            type: 'spouse',
-            source: anchor.id,
-            target: newNode.id
-        });
-    } else if (relationType === 'child') {
-        // Cek apakah anchor punya pasangan; jika ya, hubungkan anak ke kedua orang tua
-        const spouseEdge = appState.edges.find(
-            e => e.type === 'spouse' && (e.source === anchor.id || e.target === anchor.id)
-        );
-        const spouseId = spouseEdge ? (spouseEdge.source === anchor.id ? spouseEdge.target : spouseEdge.source) : null;
-        const spouseNode = spouseId ? appState.nodes.find(n => n.id === spouseId) : null;
-
-        const existingChildrenCount = appState.edges.filter(
-            e => e.type === 'parent-child' && e.source === anchor.id
-        ).length;
-
-        const baseMidX = spouseNode ? (anchor.x + spouseNode.x) / 2 : anchor.x;
-        newNode.x = Math.round(baseMidX + existingChildrenCount * 60);
-        newNode.y = anchor.y + DEFAULT_NODE_HEIGHT + 95;
-
-        appState.nodes.push(newNode);
-        appState.edges.push({
-            id: generateId('edge'),
-            type: 'parent-child',
-            source: anchor.id,
-            target: newNode.id
-        });
-        if (spouseNode) {
-            appState.edges.push({
-                id: generateId('edge'),
-                type: 'parent-child',
-                source: spouseNode.id,
-                target: newNode.id
-            });
-        }
-    } else if (relationType === 'parent') {
-        const existingParentsCount = appState.edges.filter(
-            e => e.type === 'parent-child' && e.target === anchor.id
-        ).length;
-
-        newNode.x = anchor.x + (existingParentsCount === 0 ? -150 : 170);
-        newNode.y = anchor.y - DEFAULT_NODE_HEIGHT - 95;
-        if (existingParentsCount === 1) {
-            newNode.gender = 'female';
-        } else {
-            newNode.gender = 'male';
-        }
-
-        // Jika sudah ada 1 orang tua, otomatis jadikan orang tua baru ini pasangannya
-        const existingParentEdge = appState.edges.find(
-            e => e.type === 'parent-child' && e.target === anchor.id
-        );
-
-        appState.nodes.push(newNode);
-        appState.edges.push({
-            id: generateId('edge'),
-            type: 'parent-child',
-            source: newNode.id,
-            target: anchor.id
-        });
-
-        if (existingParentEdge && existingParentsCount === 1) {
-            appState.edges.push({
-                id: generateId('edge'),
-                type: 'spouse',
-                source: existingParentEdge.source,
-                target: newNode.id
-            });
-        }
+    const block = getRuleBlock(anchor.id);
+    if (block) {
+        showToast(block.message, 'error');
+        return;
     }
 
-    renderAll();
-    scheduleAutoSave();
-    const labelMap = {
-        parent: t('node.relationParent'),
-        spouse: t('node.relationSpouse'),
-        child: t('node.relationChild')
-    };
-    showToast(t('alerts.relationAdded', { relation: labelMap[relationType] }), 'success');
+    if (!FamilyRules.isValidGender(anchor.gender)) {
+        showToast(t('alerts.genderRequired', { name: nodeDisplayName(anchor) }), 'error');
+        openGenderMenu(anchor.id);
+        return;
+    }
+
+    if (relationType === 'parent') startAddParent(anchor);
+    else if (relationType === 'spouse') addSpouseNode(anchor);
+    else if (relationType === 'child') startAddChild(anchor);
 }
+
+function addSpouseNode(anchor) {
+    const check = FamilyRules.canAddSpouse(appState.nodes, appState.edges, anchor.id);
+    if (!check.ok) {
+        showToast(check.message, 'error');
+        return;
+    }
+    const x = findFreeSlotX(anchor.x + NODE_WIDTH + 64, anchor.y);
+    const newNode = createPersonNode(t('node.newSpouseName'), check.gender, x, anchor.y);
+    appState.nodes.push(newNode);
+    appState.edges.push({ id: generateId('edge'), type: 'spouse', source: anchor.id, target: newNode.id, status: 'married' });
+    commitRelationChange(t('alerts.relationAdded', { relation: t('node.relationSpouse') }));
+}
+
+// Adds a parent. With one parent already, that parent's spouses of the needed
+// gender are offered first, before creating a new person.
+function startAddParent(anchor) {
+    const check = FamilyRules.canAddParent(appState.nodes, appState.edges, anchor.id);
+    if (!check.ok) {
+        showToast(check.message, 'error');
+        if (check.code === 'PARENT_GENDER_REQUIRED') openGenderMenu(check.nodeIds[1]);
+        return;
+    }
+
+    const parentIds = FamilyRules.getParents(appState.nodes, appState.edges, anchor.id);
+    const existingParent = parentIds.length === 1 ? appState.nodes.find(n => n.id === parentIds[0]) : null;
+    const role = parentRoleLabel(check.gender);
+
+    const candidates = existingParent
+        ? getOrderedSpouses(existingParent.id).filter(s => s.node.gender === check.gender
+            && FamilyRules.canLinkParent(appState.nodes, appState.edges, s.node.id, anchor.id).ok)
+        : [];
+
+    if (candidates.length === 0) {
+        createNewParent(anchor.id);
+        return;
+    }
+
+    openChoiceMenu({
+        anchorEl: getCardActionButton(anchor.id, 'add-parent'),
+        title: t('choice.parentChooserTitle', { role, name: nodeDisplayName(anchor) }),
+        items: [
+            ...candidates.map(s => ({
+                label: t('choice.linkExistingParent', { name: nodeDisplayName(s.node), role }),
+                hint: t(`spouseStatus.${FamilyRules.getSpouseStatus(s.edge)}`),
+                onSelect: () => linkExistingParent(anchor.id, s.node.id)
+            })),
+            { label: t('choice.addNewParent', { role }), tone: 'primary', onSelect: () => createNewParent(anchor.id) }
+        ]
+    });
+}
+
+function linkExistingParent(childId, parentId) {
+    if (appState.isReadOnly) return;
+    const check = getRuleBlock(parentId, childId) || FamilyRules.canLinkParent(appState.nodes, appState.edges, parentId, childId);
+    if (!check.ok) {
+        showToast(check.message, 'error');
+        return;
+    }
+    const parent = appState.nodes.find(n => n.id === parentId);
+    appState.edges.push({ id: generateId('edge'), type: 'parent-child', source: parentId, target: childId });
+    commitRelationChange(t('alerts.parentLinked', { name: nodeDisplayName(parent), role: parentRoleLabel(parent.gender) }));
+}
+
+// Creates a new parent of the needed gender. Beside an existing parent, the two
+// become spouses only when both are allowed another active spouse.
+function createNewParent(childId) {
+    if (appState.isReadOnly) return;
+    const child = appState.nodes.find(n => n.id === childId);
+    if (!child) return;
+    const check = getRuleBlock(childId) || FamilyRules.canAddParent(appState.nodes, appState.edges, childId);
+    if (!check.ok) {
+        showToast(check.message, 'error');
+        return;
+    }
+
+    const parentIds = FamilyRules.getParents(appState.nodes, appState.edges, childId);
+    const existingParent = parentIds.length === 1 ? appState.nodes.find(n => n.id === parentIds[0]) : null;
+
+    let x;
+    let y;
+    if (existingParent) {
+        y = existingParent.y;
+        x = findFreeSlotX(existingParent.x + NODE_WIDTH + 64, y);
+    } else {
+        y = child.y - DEFAULT_NODE_HEIGHT - 95;
+        x = findFreeSlotX(child.x - 150, y);
+    }
+
+    const newNode = createPersonNode(t('node.newParentName'), check.gender, x, y);
+    appState.nodes.push(newNode);
+    appState.edges.push({ id: generateId('edge'), type: 'parent-child', source: newNode.id, target: childId });
+
+    if (existingParent
+        && FamilyRules.canAddSpouse(appState.nodes, appState.edges, existingParent.id).ok
+        && FamilyRules.canAddSpouse(appState.nodes, appState.edges, newNode.id).ok) {
+        appState.edges.push({ id: generateId('edge'), type: 'spouse', source: existingParent.id, target: newNode.id, status: 'married' });
+    }
+
+    commitRelationChange(t('alerts.relationAdded', { relation: t('node.relationParent') }));
+}
+
+// Adds a child. A woman's child also goes to her active husband; a man's child
+// goes to his only wife, or the user picks the mother when he has had more than one.
+function startAddChild(anchor) {
+    const spouses = getOrderedSpouses(anchor.id);
+
+    if (anchor.gender === 'female') {
+        const husband = spouses.find(s => s.active);
+        createChildNode(anchor.id, husband ? husband.node.id : null);
+        return;
+    }
+
+    if (spouses.length === 0) {
+        createChildNode(anchor.id, null);
+        return;
+    }
+    if (spouses.length === 1 && spouses[0].active) {
+        createChildNode(anchor.id, spouses[0].node.id);
+        return;
+    }
+
+    openChoiceMenu({
+        anchorEl: getCardActionButton(anchor.id, 'add-child'),
+        title: t('choice.childChooserTitle', { name: nodeDisplayName(anchor) }),
+        items: [
+            ...spouses.map(s => ({
+                label: nodeDisplayName(s.node),
+                hint: t(`spouseStatus.${FamilyRules.getSpouseStatus(s.edge)}`),
+                onSelect: () => createChildNode(anchor.id, s.node.id)
+            })),
+            { label: t('choice.motherUnknown'), tone: 'muted', onSelect: () => createChildNode(anchor.id, null) }
+        ]
+    });
+}
+
+// Creates a child of the anchor and, when given, of a second parent, placed
+// below the midpoint of its parents in the first free slot.
+function createChildNode(anchorId, otherParentId) {
+    if (appState.isReadOnly) return;
+    const anchor = appState.nodes.find(n => n.id === anchorId);
+    if (!anchor) return;
+    const other = otherParentId ? appState.nodes.find(n => n.id === otherParentId) : null;
+    const parents = other ? [anchor, other] : [anchor];
+    const block = getRuleBlock(...parents.map(p => p.id));
+    if (block) {
+        showToast(block.message, 'error');
+        return;
+    }
+
+    const y = Math.max(...parents.map(p => p.y)) + DEFAULT_NODE_HEIGHT + 95;
+    const midX = parents.reduce((sum, p) => sum + p.x, 0) / parents.length;
+    const newNode = createPersonNode(t('node.newChildName'), '', 0, y);
+    newNode.x = findFreeSlotX(midX, y);
+
+    appState.nodes.push(newNode);
+    parents.forEach(p => {
+        appState.edges.push({ id: generateId('edge'), type: 'parent-child', source: p.id, target: newNode.id });
+    });
+    commitRelationChange(t('alerts.relationAdded', { relation: t('node.relationChild') }));
+}
+
+// ----------------------------------------------------------------------------
+// Choice menu: a small popover next to a card button listing options to pick.
+// ----------------------------------------------------------------------------
+let choiceMenuEl = null;
+let choiceMenuItems = [];
+
+function getCardActionButton(nodeId, action) {
+    return document.querySelector(`#node-el-${CSS.escape(nodeId)} [data-action="${action}"]`);
+}
+
+function closeChoiceMenu() {
+    if (choiceMenuEl) choiceMenuEl.classList.add('hidden');
+    choiceMenuItems = [];
+}
+
+function openChoiceMenu({ anchorEl, title, items }) {
+    if (appState.isReadOnly || items.length === 0) return;
+    if (!choiceMenuEl) {
+        choiceMenuEl = document.createElement('div');
+        choiceMenuEl.id = 'relation-choice-menu';
+        choiceMenuEl.setAttribute('role', 'menu');
+        choiceMenuEl.className = 'hidden fixed z-[60] min-w-[11rem] max-w-[18rem] p-1 rounded-xl bg-white border border-slate-200 shadow-xl text-xs';
+        choiceMenuEl.addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-choice-index]');
+            if (!btn) return;
+            const item = choiceMenuItems[Number(btn.dataset.choiceIndex)];
+            closeChoiceMenu();
+            if (item) item.onSelect();
+        });
+        document.body.appendChild(choiceMenuEl);
+    }
+
+    const toneClass = {
+        primary: 'text-indigo-700 hover:bg-indigo-50',
+        muted: 'text-slate-500 hover:bg-slate-50',
+        default: 'text-slate-700 hover:bg-slate-50'
+    };
+    choiceMenuItems = items;
+    choiceMenuEl.innerHTML = `
+        <p class="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold text-slate-400">${escapeHtml(title)}</p>
+        ${items.map((item, i) => `
+            ${item.tone ? '<div class="my-1 h-px bg-slate-100"></div>' : ''}
+            <button type="button" role="menuitem" data-choice-index="${i}"
+                class="w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg text-left font-semibold cursor-pointer transition ${toneClass[item.tone] || toneClass.default}">
+                <span class="truncate">${escapeHtml(item.label)}</span>
+                ${item.hint ? `<span class="shrink-0 text-[10px] font-medium text-slate-400">${escapeHtml(item.hint)}</span>` : ''}
+            </button>`).join('')}`;
+
+    choiceMenuEl.classList.remove('hidden');
+    const menuRect = choiceMenuEl.getBoundingClientRect();
+    const anchorRect = anchorEl ? anchorEl.getBoundingClientRect()
+        : { left: window.innerWidth / 2, right: window.innerWidth / 2, top: window.innerHeight / 2, bottom: window.innerHeight / 2 };
+    const below = anchorRect.bottom + 6;
+    const top = below + menuRect.height <= window.innerHeight - 8 ? below : anchorRect.top - menuRect.height - 6;
+    choiceMenuEl.style.left = `${Math.max(8, Math.min(anchorRect.left, window.innerWidth - menuRect.width - 8))}px`;
+    choiceMenuEl.style.top = `${Math.max(8, top)}px`;
+    const first = choiceMenuEl.querySelector('[data-choice-index]');
+    if (first) first.focus({ preventScroll: true });
+}
+
+document.addEventListener('pointerdown', (e) => {
+    if (!choiceMenuEl || choiceMenuEl.classList.contains('hidden')) return;
+    if (choiceMenuEl.contains(e.target)) return;
+    closeChoiceMenu();
+}, true);
+
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeChoiceMenu();
+});
+
+window.addEventListener('wheel', closeChoiceMenu, { passive: true });
 
 function deleteNode(nodeId) {
     if (appState.isReadOnly) return;
+    if (!appState.nodes.some(n => n.id === nodeId)) return;
+    if (appState.nodes.length <= 1) {
+        showToast(t('alerts.lastNodeDeleteBlocked'), 'error');
+        return;
+    }
     appState.nodes = appState.nodes.filter(n => n.id !== nodeId);
     appState.edges = appState.edges.filter(e => e.source !== nodeId && e.target !== nodeId);
     renderAll();
@@ -1051,13 +1576,19 @@ function runAutoLayout() {
         generations.get(lvl).push(node);
     });
 
+    // Every spouse of each person, in edge (creation) order, with whether the marriage is active.
     const spouseAdj = new Map();
-    appState.edges.forEach(e => {
-        if (e.type === 'spouse') {
-            spouseAdj.set(e.source, e.target);
-            spouseAdj.set(e.target, e.source);
-        }
+    appState.edges.forEach((e, order) => {
+        if (e.type !== 'spouse' || e.source === e.target) return;
+        const active = FamilyRules.isActiveSpouseEdge(e);
+        [[e.source, e.target], [e.target, e.source]].forEach(([from, to]) => {
+            if (!spouseAdj.has(from)) spouseAdj.set(from, []);
+            spouseAdj.get(from).push({ id: to, active, order });
+        });
     });
+    const spousesInOrder = (id) => (spouseAdj.get(id) || [])
+        .slice()
+        .sort((x, y) => (x.active === y.active ? x.order - y.order : x.active ? -1 : 1));
 
     const sortedLevels = Array.from(generations.keys()).sort((a, b) => a - b);
     const H_GAP = 56;
@@ -1071,18 +1602,29 @@ function runAutoLayout() {
         const ordered = [];
         const visited = new Set();
 
+        const rowById = new Map(rowNodes.map(n => [n.id, n]));
+        const rowSpouses = (id) => spousesInOrder(id).filter(s => rowById.has(s.id) && !visited.has(s.id));
+
+        // A household is placed as its hub followed by the hub's spouses (active first,
+        // then ex-spouses, each in creation order). The hub is whoever in the couple has
+        // more spouses in this row, so a man with several wives keeps all of them beside him.
         rowNodes.forEach(node => {
             if (visited.has(node.id)) return;
-            visited.add(node.id);
-            ordered.push(node);
+            let hub = node;
+            rowSpouses(node.id).forEach(s => {
+                if (rowSpouses(s.id).length > rowSpouses(hub.id).length) hub = rowById.get(s.id);
+            });
 
-            const partnerId = spouseAdj.get(node.id);
-            if (partnerId && !visited.has(partnerId)) {
-                const partnerNode = rowNodes.find(n => n.id === partnerId);
-                if (partnerNode) {
-                    visited.add(partnerNode.id);
-                    ordered.push(partnerNode);
-                }
+            visited.add(hub.id);
+            ordered.push(hub);
+            rowSpouses(hub.id).forEach(s => {
+                if (visited.has(s.id)) return;
+                visited.add(s.id);
+                ordered.push(rowById.get(s.id));
+            });
+            if (!visited.has(node.id)) {
+                visited.add(node.id);
+                ordered.push(node);
             }
         });
 
@@ -1214,40 +1756,32 @@ function drawExportEdges(ctx, offsetX, offsetY) {
 
         spousePairs.set([a.id, b.id].sort().join('__'), [a, b]);
 
-        const hA = getNodeActualHeight(a.id);
-        const hB = getNodeActualHeight(b.id);
-        const leftNode = a.x <= b.x ? a : b;
-        const rightNode = a.x <= b.x ? b : a;
-        const hLeft = a.x <= b.x ? hA : hB;
-        const hRight = a.x <= b.x ? hB : hA;
-
-        const x1 = leftNode.x + NODE_WIDTH + offsetX;
-        const y1 = leftNode.y + hLeft / 2 + offsetY;
-        const x2 = rightNode.x + offsetX;
-        const y2 = rightNode.y + hRight / 2 + offsetY;
-
-        const dx = Math.abs(x2 - x1);
-        const cpx = Math.max(36, dx * 0.45);
+        const g = getSpouseEdgeGeometry(a, b);
+        const style = SPOUSE_EDGE_STYLES[FamilyRules.getSpouseStatus(edge)];
 
         ctx.save();
-        ctx.strokeStyle = 'rgba(244, 63, 94, 0.65)';
+        ctx.strokeStyle = style.stroke;
+        ctx.globalAlpha = style.opacity;
         ctx.lineWidth = 2.2;
+        ctx.setLineDash(style.dash || []);
         ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.bezierCurveTo(x1 + cpx, y1, x2 - cpx, y2, x2, y2);
+        ctx.moveTo(g.x1 + offsetX, g.y1 + offsetY);
+        ctx.bezierCurveTo(g.c1x + offsetX, g.c1y + offsetY, g.c2x + offsetX, g.c2y + offsetY, g.x2 + offsetX, g.y2 + offsetY);
         ctx.stroke();
+        ctx.setLineDash([]);
 
-        const midX = (x1 + x2) / 2;
-        const midY = (y1 + y2) / 2;
-        ctx.fillStyle = '#fff1f2';
-        ctx.strokeStyle = '#fda4af';
+        const midX = g.midX + offsetX;
+        const midY = g.midY + offsetY;
+        ctx.globalAlpha = style.markerOpacity;
+        ctx.fillStyle = style.markerFill;
+        ctx.strokeStyle = style.markerStroke;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.arc(midX, midY, 9, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = '#e11d48';
+        ctx.fillStyle = style.markerText;
         ctx.font = '10px Inter, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -1394,14 +1928,16 @@ async function exportTreeToHDImage(bgStyle = 'white') {
     const genderTheme = {
         male: { border: '#bfdbfe', accent: '#3b82f6', badgeBg: '#dbeafe', badgeBorder: '#bfdbfe', badgeText: '#1d4ed8' },
         female: { border: '#fbcfe8', accent: '#f43f5e', badgeBg: '#ffe4e6', badgeBorder: '#fecdd3', badgeText: '#be123c' },
-        neutral: { border: '#e2e8f0', accent: '#64748b', badgeBg: '#f1f5f9', badgeBorder: '#e2e8f0', badgeText: '#475569' }
+        unset: { border: '#e2e8f0', accent: '#64748b', badgeBg: '#f1f5f9', badgeBorder: '#e2e8f0', badgeText: '#475569' }
     };
 
     appState.nodes.forEach(node => {
         const x = node.x + offsetX;
         const y = node.y + offsetY;
         const h = Math.max(118, getNodeActualHeight(node.id) - 34);
-        const theme = genderTheme[node.gender] || genderTheme.neutral;
+        const deceased = node.deceased === true;
+        const baseTheme = genderTheme[node.gender] || genderTheme.unset;
+        const theme = deceased ? { ...baseTheme, border: '#94a3b8', accent: '#64748b' } : baseTheme;
         const genderInfo = getGenderBadgeInfo(node.gender);
 
         // Bayangan & badan kartu
@@ -1410,7 +1946,7 @@ async function exportTreeToHDImage(bgStyle = 'white') {
         ctx.shadowBlur = 16;
         ctx.shadowOffsetX = 0;
         ctx.shadowOffsetY = 4;
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = deceased ? '#f1f5f9' : '#ffffff';
         ctx.beginPath();
         ctx.roundRect(x, y, NODE_WIDTH, h, 16);
         ctx.fill();
@@ -1430,22 +1966,41 @@ async function exportTreeToHDImage(bgStyle = 'white') {
         ctx.fill();
         ctx.globalAlpha = 1;
 
-        // Gender badge pill
-        const badgeText = `${genderInfo.icon} ${genderInfo.label}`;
-        ctx.font = '600 10px Inter, sans-serif';
-        const badgeW = Math.min(NODE_WIDTH - 28, ctx.measureText(badgeText).width + 16);
-        ctx.fillStyle = theme.badgeBg;
-        ctx.strokeStyle = theme.badgeBorder;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.roundRect(x + 14, y + 14, badgeW, 18, 9);
-        ctx.fill();
-        ctx.stroke();
+        // Gender badge pill (omitted for nodes without a gender; the on-screen flag is an editing prompt)
+        let pillX = x + 14;
+        if (!genderInfo.isUnset) {
+            const badgeText = `${genderInfo.icon} ${genderInfo.label}`;
+            ctx.font = '600 10px Inter, sans-serif';
+            const badgeW = Math.min(NODE_WIDTH - 28, ctx.measureText(badgeText).width + 16);
+            pillX = x + 14 + badgeW + 6;
+            ctx.fillStyle = theme.badgeBg;
+            ctx.strokeStyle = theme.badgeBorder;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(x + 14, y + 14, badgeW, 18, 9);
+            ctx.fill();
+            ctx.stroke();
 
-        ctx.fillStyle = theme.badgeText;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(badgeText, x + 22, y + 23.5);
+            ctx.fillStyle = theme.badgeText;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(badgeText, x + 22, y + 23.5);
+        }
+
+        // Deceased pill beside the gender badge
+        if (deceased) {
+            const lifeText = `✿ ${t('node.lifeDeceased')}`;
+            ctx.font = '600 10px Inter, sans-serif';
+            const lifeW = ctx.measureText(lifeText).width + 16;
+            ctx.fillStyle = '#334155';
+            ctx.beginPath();
+            ctx.roundRect(pillX, y + 14, lifeW, 18, 9);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(lifeText, pillX + 8, y + 23.5);
+        }
 
         // Avatar (48x48)
         const avX = x + 14;
@@ -1459,6 +2014,7 @@ async function exportTreeToHDImage(bgStyle = 'white') {
         ctx.clip();
 
         if (photoImg) {
+            if (deceased) ctx.filter = 'grayscale(1)';
             const minSide = Math.min(photoImg.width, photoImg.height);
             const sx = (photoImg.width - minSide) / 2;
             const sy = (photoImg.height - minSide) / 2;

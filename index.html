@@ -80,14 +80,6 @@
 
             <div class="h-6 w-px bg-slate-200 shrink-0"></div>
 
-            <button id="btn-add-node" type="button"
-                class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-xs sm:text-sm font-semibold shadow-sm transition shrink-0"
-                data-i18n-title="toolbar.addMemberTitle"
-                title="Tambah Anggota Keluarga Baru">
-                <i data-lucide="user-plus" class="w-4 h-4"></i>
-                <span data-i18n="toolbar.addMember">+ Anggota</span>
-            </button>
-
             <button id="btn-auto-layout" type="button"
                 class="flex items-center gap-1.5 p-2 xl:px-3 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 text-xs sm:text-sm font-medium transition shrink-0"
                 data-i18n-title="toolbar.autoLayoutTitle" data-i18n-aria-label="toolbar.autoLayoutAria"
@@ -96,7 +88,7 @@
                 <span class="hidden xl:inline" data-i18n="toolbar.autoLayout">Auto-Layout</span>
             </button>
 
-            <div class="h-6 w-px bg-slate-200 shrink-0"></div>
+            <div id="toolbar-divider-edit" class="h-6 w-px bg-slate-200 shrink-0"></div>
 
             <button id="btn-drive-menu" type="button"
                 class="flex items-center gap-1.5 px-2 sm:px-2.5 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 active:scale-95 text-sky-800 border border-sky-200 text-xs sm:text-sm font-semibold transition shrink-0"
@@ -117,7 +109,7 @@
             </button>
 
             <button id="btn-install-pwa" type="button"
-                class="hidden items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl transition"
+                class="hidden items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl transition whitespace-nowrap shrink-0"
                 data-i18n-title="toolbar.installAppTitle"
                 title="Install App ke perangkat untuk akses offline instan">
                 <span>📲</span><span class="hidden sm:inline" data-i18n="toolbar.installApp">Install App</span>
@@ -182,12 +174,22 @@
                 <i data-lucide="download" class="w-4 h-4 text-slate-600"></i><span class="font-medium" data-i18n="toolbar.exportJson">Export
                     JSON</span>
             </button>
+            <button id="btn-export-csv" role="menuitem" type="button"
+                class="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-slate-700 hover:bg-slate-50 transition"
+                data-i18n-title="toolbar.exportCsvTitle"
+                title="Unduh silsilah sebagai CSV untuk Excel / Google Sheets (tanpa foto & posisi kartu)">
+                <i data-lucide="table" class="w-4 h-4 text-slate-600"></i><span class="font-medium" data-i18n="toolbar.exportCsv">Export CSV</span>
+            </button>
             <button id="btn-import" role="menuitem" type="button"
-                class="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-slate-700 hover:bg-slate-50 transition">
+                class="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-slate-700 hover:bg-slate-50 transition"
+                data-i18n-title="toolbar.importJsonTitle"
+                title="File yang melanggar aturan silsilah ditolak seluruhnya; silsilah saat ini tidak berubah">
                 <i data-lucide="upload" class="w-4 h-4 text-slate-600"></i><span class="font-medium" data-i18n="toolbar.importJson">Import JSON / CSV</span>
             </button>
             <button id="btn-download-csv-template" role="menuitem" type="button"
-                class="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-indigo-700 hover:bg-indigo-50 transition">
+                class="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-indigo-700 hover:bg-indigo-50 transition"
+                data-i18n-title="toolbar.downloadCsvTemplateTitle"
+                title="Kolom: id, name, gender, years, role, father_id, mother_id, spouse_id, spouse_status (married / divorced / widowed; kosong = married), deceased (yes / no; kosong = dilihat dari tahun wafat di years). Untuk beberapa istri, isi spouse_id di baris tiap istri dengan id suaminya.">
                 <i data-lucide="file-spreadsheet" class="w-4 h-4 text-indigo-600"></i><span class="font-medium" data-i18n="toolbar.downloadCsvTemplate">Unduh Template CSV (Excel)</span>
             </button>
             <div class="my-1 border-t border-slate-100"></div>
@@ -374,6 +376,41 @@
                 <button type="button" id="confirm-ok"
                     class="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 shadow-sm transition" data-i18n="modal.confirmOk">Ya,
                     Lanjutkan</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Daftar Masalah Silsilah (Import Ditolak / Data Lama Melanggar Aturan) -->
+    <div id="tree-issues-modal" role="dialog" aria-modal="true" aria-labelledby="tree-issues-title"
+        class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/45 backdrop-blur-xs p-4">
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full p-5 flex flex-col max-h-[85vh]">
+            <div class="flex items-start justify-between gap-3">
+                <div class="flex items-start gap-3">
+                    <div id="tree-issues-icon"
+                        class="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                        <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <h3 id="tree-issues-title" class="font-display font-bold text-slate-900 text-base"></h3>
+                        <p id="tree-issues-message" class="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed"></p>
+                    </div>
+                </div>
+                <button type="button" id="btn-close-tree-issues"
+                    class="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+                    data-i18n-title="search.closeTitle" title="Tutup (Esc)">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <ol id="tree-issues-list"
+                class="mt-4 min-h-0 flex-1 overflow-y-auto list-decimal pl-6 pr-2 py-2 space-y-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed break-words select-text"></ol>
+            <p id="tree-issues-more" class="hidden mt-2 text-xs font-semibold text-slate-500"></p>
+            <div class="flex items-center justify-end gap-2 mt-5 pt-3 border-t border-slate-100">
+                <button type="button" id="btn-copy-tree-issues"
+                    class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition">
+                    <i data-lucide="copy" class="w-4 h-4"></i><span data-i18n="treeIssues.copy">Salin daftar error</span>
+                </button>
+                <button type="button" id="btn-ok-tree-issues"
+                    class="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 shadow-sm transition" data-i18n="treeIssues.close">Tutup</button>
             </div>
         </div>
     </div>
@@ -703,6 +740,7 @@
     <script src="./assets/js/i18n.js"></script>
     <script src="./assets/js/google-config.js"></script>
     <script src="./assets/js/app-core.js"></script>
+    <script src="./assets/js/family-rules.js"></script>
     <script src="./assets/js/data-transfer.js"></script>
     <script src="./assets/js/google-drive.js"></script>
     <script src="./assets/js/ui-interactions.js"></script>

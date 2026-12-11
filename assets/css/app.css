@@ -105,12 +105,33 @@ html, body {
     background-color: #f43f5e;
 }
 
-.family-node[data-gender="neutral"] {
-    border-color: #cbd5e1;
+.family-node[data-gender="unset"] {
+    border-color: #fcd34d;
     background: linear-gradient(180deg, #f8fafc 0%, #ffffff 38%);
 }
-.family-node[data-gender="neutral"] .node-accent-bar {
+.family-node[data-gender="unset"] .node-accent-bar {
+    background-color: #f59e0b;
+}
+
+/* Deceased member: muted slate card and grayscale photo (gender stays on the badge) */
+.family-node.is-deceased {
+    border-color: #94a3b8;
+    background: linear-gradient(180deg, #e2e8f0 0%, #f8fafc 42%);
+}
+.family-node.is-deceased .node-accent-bar {
     background-color: #64748b;
+}
+.family-node.is-deceased [data-action="upload-avatar"] img {
+    filter: grayscale(1);
+}
+
+/* Relation button refused by the family rules (stays focusable so its tooltip shows) */
+.family-node .relation-btn[aria-disabled="true"] {
+    opacity: 0.45;
+    cursor: not-allowed;
+    background-color: #f8fafc;
+    color: #475569;
+    border-color: rgba(226, 232, 240, 0.7);
 }
 
 /* Inline Editable Inputs */
