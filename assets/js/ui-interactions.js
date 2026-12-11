@@ -139,9 +139,13 @@ function renderSearchResults(rawQuery = '') {
                 </div>
                 <div class="flex-1 min-w-0">
                     <div class="flex items-center justify-between gap-2">
-                        <p class="font-display font-bold text-xs sm:text-sm text-slate-900 truncate">
-                            ${highlightMatchedText(node.name || t('node.untitled'), rawQuery.trim())}
-                        </p>
+                        <div class="flex items-center gap-1.5 min-w-0">
+                            <p class="font-display font-bold text-xs sm:text-sm text-slate-900 truncate">
+                                ${highlightMatchedText(node.name || t('node.untitled'), rawQuery.trim())}
+                            </p>
+                            ${genderInfo.isUnset ? `<span ${appState.isReadOnly ? '' : 'role="button" data-action="choose-gender"'} title="${escapeHtml(t('node.chooseGenderTitle'))}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 ${appState.isReadOnly ? 'cursor-default' : 'cursor-pointer'} ${genderInfo.badgeClass}"><i data-lucide="alert-triangle" class="w-3 h-3"></i><span>${escapeHtml(genderInfo.label)}</span></span>` : ''}
+                            ${node.deceased === true ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 bg-slate-700 text-white border-slate-700"><i data-lucide="flower-2" class="w-3 h-3"></i><span>${escapeHtml(t('node.lifeDeceased'))}</span></span>` : ''}
+                        </div>
                         ${node.years ? `<span class="text-[10px] font-medium text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded-md shrink-0">${highlightMatchedText(node.years, rawQuery.trim())}</span>` : ''}
                     </div>
                     <div class="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-500 truncate">
@@ -166,10 +170,12 @@ function renderSearchResults(rawQuery = '') {
                 updateActiveSearchSelectionVisuals();
             }
         });
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', (e) => {
             const targetId = btn.dataset.nodeId;
+            const wantsGenderChoice = Boolean(e.target.closest('[data-action="choose-gender"]'));
             closeSearchPalette();
             focusAndHighlightNode(targetId);
+            if (wantsGenderChoice) openGenderMenu(targetId);
         });
     });
 }
@@ -399,7 +405,6 @@ window.addEventListener('keyup', (e) => {
 });
 
 // Toolbar & Zoom Button Events
-document.getElementById('btn-add-node').addEventListener('click', addStandaloneNode);
 document.getElementById('btn-auto-layout').addEventListener('click', runAutoLayout);
 
 document.getElementById('btn-zoom-in').addEventListener('click', () => {
@@ -439,18 +444,7 @@ document.getElementById('btn-reset-empty').addEventListener('click', () => {
         confirmText: t('alerts.resetConfirm'),
         onConfirm: () => {
             unlinkDriveFile(false);
-            appState.nodes = [
-                {
-                    id: generateId('node'),
-                    name: t('node.resetInitialName'),
-                    years: t('node.resetInitialYears'),
-                    role: t('node.resetInitialRole'),
-                    gender: 'neutral',
-                    photo: null,
-                    x: 0,
-                    y: 0
-                }
-            ];
+            appState.nodes = [createRootNode()];
             appState.edges = [];
             renderAll();
             requestAnimationFrame(() => fitTreeToScreen(true));
@@ -475,9 +469,13 @@ window.addEventListener('load', async () => {
         console.warn('Saved tree could not be restored:', err);
     }
     if (savedState && savedState.nodes.length > 0) {
+        // Saved data that breaks the family rules is kept as it is; the problems
+        // block relation-adding on the people involved until they are fixed.
         appState.nodes = savedState.nodes;
         appState.edges = savedState.edges;
+        setTreeRuleIssues(FamilyRules.validateTree(appState.nodes, appState.edges));
         renderAll();
+        warnAboutSavedTreeIssues(savedState);
         if (savedState.viewport) {
             appState.viewport = savedState.viewport;
             applyViewportTransform();
